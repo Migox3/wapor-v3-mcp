@@ -1,0 +1,153 @@
+Help on package wapordl:
+
+NAME
+    wapordl
+
+PACKAGE CONTENTS
+    bounding_boxes
+    main
+    overview_selector
+    products (package)
+    region_selector
+    toolbox (package)
+    unit_convertor
+    variable_descriptions
+
+FUNCTIONS
+    wapor_dl(region: Union[str, List[float], NoneType], variable: str, period: List[str] = ['2021-01-01', '2022-01-01'], overview: str | int = 'NONE', unit_conversion: str = 'none', folder: str | None = None, filename: str | None = None, max_error: float = 0.5, make_plots: bool | str = False, warp_kwargs: dict = {}) -> Union[str, pandas.DataFrame]
+        Download a WaPOR or agERA5 variable for a specified region and period.
+        
+        Parameters
+        ----------
+        region : Union[str, List[float], None]
+            Defines the area of interest. Can be a three letter code to describe a WaPOR level-3 region,
+            a path to a vector or raster file or a list of 4 floats, specifying a bounding box.
+        variable : str
+            Name of the variable to download.
+        period : list, optional
+            Period for which to download data, by default ["2021-01-01", "2022-01-01"].
+        overview : str | int, optional
+            Select which overview from the COGs to use. Can be "NONE" or -1 to use the original data,
+            an integer from 0 up to the total of overviews available or "AUTO" for
+            automatic overview detection, by default "NONE".
+        unit_conversion : str, optional
+            Apply a unit conversion on the created file, can be one of "none", "day", "dekad",
+            "month" or "year", by default "none".
+        folder : str, optional
+            Path to a folder in which to save any (intermediate) files. If set to `None`, everything will be
+            kept in memory, by default None.
+        filename : str, optional
+            Set a different name for the output file, by default None.
+        max_error : float, optional
+            Only used when `overview` is set to `"AUTO"`, sets the error threshold, by default 0.5.
+        make_plots : bool | str, optional
+            Only used when `overview` is set to `"AUTO"`, create graphs showing the iteration process
+            executed to determine the optimal overview. When a existing folder is defined, the graphs
+            are saved into that folder as png files, by default False.
+        warp_kwargs : dict, optional
+            Additional gdal.Warp keyword arguments used when downloading data, by default {}.
+        
+        Returns
+        -------
+        Union[str, pd.DataFrame]
+            Return a path to a file (if `req_stats` is `None`) or a pd.Dataframe if req_stats is a list
+            speciyfing statistics.
+    
+    wapor_map(region: Union[str, List[float], NoneType], variable: str, period: List[str], folder: str, unit_conversion: str = 'none', overview: str | int = 'NONE', extension: str = '.tif', separate_unscale: bool = False, filename: str | None = None, max_error: float = 0.5, make_plots: bool | str = False, warp_kwargs: dict = {}) -> str
+        Download a map of a WaPOR3 or agERA5 variable for a specified region and period.
+        
+        Parameters
+        ----------
+        region : Union[str, List[float], None]
+            Defines the area of interest. Can be a three letter code to describe a WaPOR level-3 region,
+            a path to a vector file or a list of 4 floats, specifying a bounding box.
+        variable : str
+            Name of the variable to download.
+        period : list
+            Period for which to download data.
+        folder : str
+            Folder into which to download the data.
+        unit_conversion : str, optional
+            Apply a unit conversion on the created file, can be one of "none", "day", "dekad",
+            "month" or "year", by default "none".
+        overview : str | int, optional
+            Select which overview from the COGs to use. Can be "NONE" or -1 to use the original data,
+            an integer from 0 up to the total of overviews available or "AUTO" for
+            automatic overview detection, by default "NONE".
+        extension : str, optional
+            One of ".tif" or ".nc", controls output format, by default ".tif".
+        separate_unscale : bool, optional
+            Set to `True` to create single band geotif files instead of a single geotif with multiple bands,
+            does not do anything when extension is set to ".nc" , by default False.
+        filename : str, optional
+            Set a different name for the output file, by default None.
+        max_error : float, optional
+            Only used when `overview` is set to `"AUTO"`, sets the error threshold, by default 0.5.
+        make_plots : bool | str, optional
+            Only used when `overview` is set to `"AUTO"`, create graphs showing the iteration process
+            executed to determine the optimal overview. When a existing folder is defined, the graphs
+            are saved into that folder as png files, by default False.
+        warp_kwargs : dict, optional
+            Additional gdal.Warp keyword arguments used when downloading data, by default {}.
+        
+        Returns
+        -------
+        str
+            Path to output file.
+    
+    wapor_ts(region: Union[str, List[float], NoneType], variable: str, period: List[str], method: str = 'cloud', identifier: str | None = None, n_threads: int = 1, overview: str | int = 'NONE', unit_conversion: str = 'none', max_error: float = 0.5, make_plots: bool | str = False, warp_kwargs: dict = {}) -> pandas.DataFrame
+        Download a timeseries of a WaPOR3 or agERA5 variable for a specified region and period.
+        
+        Parameters
+        ----------
+        region : Union[str, List[float], None]
+            Defines the area of interest. Can be a three letter code to describe a WaPOR level-3 region,
+            a path to a vector file or a list of 4 floats, specifying a bounding box.
+        variable : str
+            Name of the variable to download.
+        period : list
+            Period for which to download data.
+        method : str
+            Can be either "cloud" to calculate timeseries in the cloud or "local"
+            to download the spatial data and calculate the timeseries locally.
+        identifier : str | None, optional
+            Choose an attribute name contained in the `region` vector file to use when
+            calculating zonal statistics in order to create multiple timeseries, by default None.
+        n_threads : int, optional
+            Specify how many threads to use when calculating zonal statistics, by default 1. (Mutually
+            exclusive with method='local').
+        overview : str | int, optional
+            Select which overview from the COGs to use. Can be "NONE" or -1 to use the original data,
+            an integer from 0 up to the total of overviews available or "AUTO" for
+            automatic overview detection, by default "NONE". (Mutually
+            exclusive with method='local').
+        unit_conversion : str, optional
+            Apply a unit conversion on the created file, can be one of "none", "day", "dekad",
+            "month" or "year", by default "none".
+        max_error : float, optional
+            Only used when `overview` is set to `"AUTO"`, sets the error threshold, by default 0.5. (Mutually
+            exclusive with method='local').
+        make_plots : bool | str, optional
+            Only used when `overview` is set to `"AUTO"`, create graphs showing the iteration process
+            executed to determine the optimal overview. When a existing folder is defined, the graphs
+            are saved into that folder as png files, by default False. (Mutually
+            exclusive with method='local').
+        warp_kwargs : dict, optional
+            Additional gdal.Warp keyword arguments used when downloading data, by default {}. (Mutually
+            exclusive with method='local').
+        
+        Returns
+        -------
+        pd.DataFrame
+            Timeseries output.
+
+DATA
+    __all__ = ['wapor_dl', 'wapor_map', 'wapor_ts', 'variable_descriptions...
+
+VERSION
+    1.2.1
+
+FILE
+    c:\users\win\.conda\envs\wapor2\lib\site-packages\wapordl\__init__.py
+
+

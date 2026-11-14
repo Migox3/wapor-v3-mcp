@@ -1,0 +1,10 @@
+Name: wapordl
+Version: 1.2.1
+Summary: 
+Home-page: 
+Author: 
+Author-email: 
+License: 
+Location: C:\Users\Win\.conda\envs\wapor2\Lib\site-packages
+Requires: gdal, numpy, pandas, requests
+Required-by: 

@@ -1,0 +1,93 @@
+# Configuration thresholds for WaPOR v3 spatial weak-point detection (weakpoints.py).
+#
+# IMPORTANT:
+#   - Every numerical threshold used by weakpoints.py is defined in this single file.
+#   - Thresholds are fixed a priori from sensor resolution/quantization geometry and
+#     standard irrigation/remote-sensing literature (Christiansen 1942; Merriam & Keller
+#     1978; Molden & Gates 1990; Burt et al. 1997).
+#   - Do NOT tune these thresholds to match or fit any empirical dataset or target output.
+
+[edge_exclusion]
+# Default inward buffer distance in meters eroded from the outer field polygon boundary
+# when `inward_buffer_m` is not explicitly supplied by the caller.
+# At WaPOR v3 Level-3 native 20 m pixel spacing (pixel half-diagonal ~14.14 m, full
+# diagonal ~28.28 m), a 30.0 m inward buffer (1.5 pixel widths) excludes perimeter
+# mixed pixels straddling the irrigated boundary and surrounding land.
+default_inward_buffer_m = 30.0
+
+# Rasterization rule for the inward-buffered interior polygon:
+#   false -> include a pixel iff its center lies inside the eroded polygon, ensuring
+#            every included pixel center is at least `inward_buffer_m` inside the edge.
+#   true  -> include any pixel touching the eroded polygon.
+all_touched = false
+
+[z_scores]
+# Per-pixel spatial z-score cutoff for classifying low-performing ("weak") pixels within
+# a single dekad: pixels with z <= weak_z_threshold (i.e. at least 1.5 spatial standard
+# deviations below the buffered interior mean) are flagged as weak.
+weak_z_threshold = -1.5
+
+# Delta degrees of freedom for spatial standard deviation across valid interior pixels
+# (0 = population standard deviation over all valid pixels in the buffered polygon,
+# consistent with wapor_client.py).
+z_ddof = 0
+
+# Minimum count of valid (non-nodata, interior) pixels required in a dekad to compute
+# meaningful spatial z-scores and field uniformity metrics.
+min_valid_pixels = 10
+
+# Minimum spatial standard deviation floor before dividing (x - mean) / std.
+# When valid interior pixels have std <= min_spatial_std, variance is treated as zero
+# and z-scores are set to 0.0 rather than amplifying floating-point noise.
+min_spatial_std = 1e-6
+
+[connected_zones]
+# Spatial pixel contiguity rule for grouping weak pixels into connected zones:
+#   8 -> Queen contiguity (orthogonal + diagonal neighbors)
+#   4 -> Rook contiguity (orthogonal edge-sharing neighbors only)
+connectivity = 8
+
+# Minimum connected-zone area in hectares required to report a spatial weak zone.
+# At WaPOR v3 Level-3 20 m resolution (1 pixel = 400 m^2 = 0.04 ha), 0.08 ha corresponds
+# to at least 2 connected pixels, filtering out isolated single-pixel speckle.
+min_zone_area_ha = 0.08
+
+[persistence]
+# Minimum number of consecutive calendar dekads (~10-day periods) during which a pixel
+# must remain weak (z <= weak_z_threshold) to be classified as temporally persistent
+# (3 consecutive dekads ~ 1 month).
+min_consecutive_dekads = 3
+
+# Maximum calendar-day gap between `previous_dekad.end_date` and `next_dekad.start_date`
+# for two dekads to count as consecutive (1 = strictly adjacent calendar dekads with no
+# missing dekad in between, e.g. 2025-03-10 followed immediately by 2025-03-11).
+max_gap_days_between_consecutive_dekads = 1
+
+[transpiration_and_uniformity]
+# Minimum pixel AETI rate (mm/day) required to evaluate pixel transpiration fraction
+# (T / AETI). WaPOR v3 L3-AETI-D and L3-T-D are quantized in steps of 0.1 mm/day; masking
+# pixels below 0.2 mm/day avoids division by near-zero bare-soil flux and single-step
+# quantization artifacts.
+min_aeti_for_t_fraction_mm_day = 0.2
+
+# Physical bounds [0.0, 1.0] applied to pixel T / AETI ratios after denominator masking,
+# guarding against minor independent 0.1 mm/day integer-rounding differences between
+# L3-T-D (Byte) and L3-AETI-D (Int16).
+clip_t_fraction_min = 0.0
+clip_t_fraction_max = 1.0
+
+# Minimum spatial mean required to evaluate relative uniformity ratios (CU, DU_lq, CV),
+# avoiding division by near-zero field averages during fallow/harvest dekads.
+min_mean_for_uniformity = 0.1
+
+# Fraction of lowest-valued interior pixels averaged in Low-Quarter Distribution
+# Uniformity (DU_lq; Merriam & Keller 1978 standard low quarter = 0.25).
+low_quarter_fraction = 0.25
+
+# Reference irrigation uniformity benchmarks used solely as indicator flags:
+#   - Christiansen's Uniformity Coefficient (CU, %; Christiansen 1942; Burt et al. 1997)
+#   - Low-Quarter Distribution Uniformity (DU_lq, %; Merriam & Keller 1978)
+#   - Spatial Coefficient of Variation (CV = std / mean; Molden & Gates 1990: <0.10 good)
+min_christiansen_cu_pct = 85.0
+min_low_quarter_du_pct = 75.0
+max_spatial_cv = 0.10

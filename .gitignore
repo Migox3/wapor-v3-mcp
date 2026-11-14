@@ -1,0 +1,24 @@
+# Exclude separate Web Application folder (uploading MCP only first)
+Apps/
+
+# Exclude local raster cache, logs, and virtual environments
+cache/
+logs/
+wapor/
+.venv/
+venv/
+env/
+
+# Python bytecode and test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

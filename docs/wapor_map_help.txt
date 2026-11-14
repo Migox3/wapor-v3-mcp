@@ -1,0 +1,44 @@
+Help on function wapor_map in module wapordl.main:
+
+wapor_map(region: Union[str, List[float], NoneType], variable: str, period: List[str], folder: str, unit_conversion: str = 'none', overview: str | int = 'NONE', extension: str = '.tif', separate_unscale: bool = False, filename: str | None = None, max_error: float = 0.5, make_plots: bool | str = False, warp_kwargs: dict = {}) -> str
+    Download a map of a WaPOR3 or agERA5 variable for a specified region and period.
+    
+    Parameters
+    ----------
+    region : Union[str, List[float], None]
+        Defines the area of interest. Can be a three letter code to describe a WaPOR level-3 region,
+        a path to a vector file or a list of 4 floats, specifying a bounding box.
+    variable : str
+        Name of the variable to download.
+    period : list
+        Period for which to download data.
+    folder : str
+        Folder into which to download the data.
+    unit_conversion : str, optional
+        Apply a unit conversion on the created file, can be one of "none", "day", "dekad",
+        "month" or "year", by default "none".
+    overview : str | int, optional
+        Select which overview from the COGs to use. Can be "NONE" or -1 to use the original data,
+        an integer from 0 up to the total of overviews available or "AUTO" for
+        automatic overview detection, by default "NONE".
+    extension : str, optional
+        One of ".tif" or ".nc", controls output format, by default ".tif".
+    separate_unscale : bool, optional
+        Set to `True` to create single band geotif files instead of a single geotif with multiple bands,
+        does not do anything when extension is set to ".nc" , by default False.
+    filename : str, optional
+        Set a different name for the output file, by default None.
+    max_error : float, optional
+        Only used when `overview` is set to `"AUTO"`, sets the error threshold, by default 0.5.
+    make_plots : bool | str, optional
+        Only used when `overview` is set to `"AUTO"`, create graphs showing the iteration process
+        executed to determine the optimal overview. When a existing folder is defined, the graphs
+        are saved into that folder as png files, by default False.
+    warp_kwargs : dict, optional
+        Additional gdal.Warp keyword arguments used when downloading data, by default {}.
+    
+    Returns
+    -------
+    str
+        Path to output file.
+
