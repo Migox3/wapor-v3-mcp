@@ -1,6 +1,6 @@
-# FAO WaPOR v3 Spatial Statistics MCP Server (`wapor-v3`)
+# FAO WaPOR v3 Spatial Statistics & Weak-Point Diagnostics MCP Server (`wapor-v3`)
 
-A Python [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that retrieves [FAO WaPOR v3](https://data.apps.fao.org/wapor/) remote-sensing water and biomass rasters via [`wapordl`](https://bitbucket.org/cioapps/wapordl/) (`v1.2.1`) and computes checkable, nodata-masked, properly scaled spatial statistics (time series and area summaries) for MSc thesis workflows.
+A Python [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and spatial diagnostic engine that retrieves [FAO WaPOR v3](https://data.apps.fao.org/wapor/) remote-sensing water and biomass rasters via [`wapordl`](https://bitbucket.org/cioapps/wapordl/) (`v1.2.1`) and computes checkable, nodata-masked, properly scaled spatial statistics, irrigation uniformity (`CU %`, `DU_lq %`, `CV %`), and connected weak-point zones.
 
 Every numerical result returned by the server carries its exact **WaPOR v3 variable code**, **physical unit** (explicitly distinguishing dekadal daily rates such as `mm/day` from accumulated totals such as `mm/dekad` or `mm`), **date range**, **Level-3 region code used** (when querying 20 m `L3-*` products), **valid pixel count**, and **UTC `download_date`**.
 
@@ -9,75 +9,87 @@ Every numerical result returned by the server carries its exact **WaPOR v3 varia
 ## Repository Layout
 
 ```text
-d:\WaPOR\
+wapor-v3-mcp/
 ├── server.py                              # MCP server (6 core tools; stdio + streamable-http; JSONL logging)
 ├── wapor_client.py                        # WaPOR v3 catalog, COG clipping, cache/, nodata masking & scaling
+├── weakpoints.py                          # Spatial weak-point diagnostics (30m inward buffer, z-scores, CU/DU_lq/CV, persistence)
+├── weakpoints_config.toml                 # Configurable thresholds for weak-point detection & uniformity benchmarks
 ├── pytest.ini                             # Pytest configuration
 ├── WAPOR_MCP_BRIEF.md                     # Project specification and step-by-step brief
 ├── docs/
-│   ├── API_NOTES.md                       # Verified vs. unverified findings on wapordl 1.2.1, GISMGR 2.0 & mcp 2.3.0
+│   ├── API_NOTES.md                       # Verified findings on wapordl 1.2.1, FAO GISMGR 2.0 & MCP SDK
 │   ├── TOOL_SPEC.md                       # Confirmed 6-tool contract, validation rules, and safety caps
 │   ├── wapordl_help.txt                   # Captured help(wapordl) output
 │   ├── wapor_map_help.txt                 # Captured help(wapor_map) output
 │   └── wapordl_version.txt                # Captured pip show wapordl output
 ├── tests/
 │   ├── test_wapor_mcp.py                  # Unit, MCP protocol (in-proc + stdio), and live smoke tests
-│   ├── evaluate_accuracy.py               # Step 5 accuracy evaluation script over MCP stdio
+│   ├── test_weakpoints_synthetic.py       # Synthetic validation suite for spatial z-scores, uniformity & persistence
+│   ├── evaluate_accuracy.py               # Accuracy evaluation script over MCP stdio
 │   ├── Pivot_2_Satellite_Circle.geojson   # Study-area polygon (Pivot 2, Northern Egypt, 35.27 ha)
-│   ├── dekadal_timeseries_all_metrics.csv # Source wide-format thesis reference dataset
+│   ├── dekadal_timeseries_all_metrics.csv # Source wide-format reference dataset
 │   ├── reference_values.csv               # Long-format raw reference dataset (342 rows)
 │   ├── accuracy_comparison_results.csv    # Row-level MCP vs. reference comparison output (114 rows)
 │   └── accuracy_summary_report.json       # Machine-readable error metrics & unverified variable report
-├── cache/                                 # Cached clipped GeoTIFF (.tif) subsets + provenance (.meta.json)
-└── logs/                                  # JSONL logs of every MCP tool call and response
+├── cache/                                 # (Created at runtime) Cached clipped GeoTIFF (.tif) + provenance (.meta.json)
+└── logs/                                  # (Created at runtime) JSONL logs of every MCP tool call and response
 ```
 
 ---
 
-## Installation (`wapor2` Conda Environment on Windows)
+## Step 1: Installation & Environment Setup
 
-> **Important (Windows GDAL rule):** Never run `pip install gdal` on Windows. Install all binary geospatial packages (`gdal`, `rasterio`, `geopandas`, `pyproj`, `shapely`, `xarray`, `netcdf4`) exclusively from `conda-forge`, then install pure-Python packages (`wapordl`, `mcp`) inside that environment.
+> **Important (Windows GDAL Rule):** Never run `pip install gdal` or `pip install rasterio` on Windows. Always install binary geospatial libraries (`gdal`, `rasterio`, `geopandas`, `pyproj`, `shapely`, `xarray`, `netcdf4`, `scipy`) from `conda-forge`, then install `mcp` and `wapordl` inside that environment.
 
-```powershell
-# 1. Create or update the conda-forge environment
-conda create -n wapor2 -c conda-forge python=3.11 gdal rasterio geopandas shapely pyproj numpy pandas xarray netcdf4 requests pytest -y
+### 1. Clone the Repository
 
-# 2. Install wapordl and the official Python MCP SDK (v2.x) inside wapor2 without rebuilding GDAL
-C:\Users\Win\.conda\envs\wapor2\python.exe -m pip install "mcp>=2.0"
-C:\Users\Win\.conda\envs\wapor2\python.exe -m pip install --no-deps wapordl
+```bash
+git clone https://github.com/Migox3/wapor-v3-mcp.git
+cd wapor-v3-mcp
 ```
 
-`wapor_client.py` automatically configures `GDAL_DATA`, `GDAL_DRIVER_PATH` (enabling the NetCDF4 plugin), `PROJ_LIB`, and `PATH` when `C:\Users\Win\.conda\envs\wapor2\python.exe` is invoked directly by an MCP host without running `conda activate` first.
+### 2. Create the `wapor2` Conda Environment
+
+```bash
+# 1. Create the conda-forge environment with compiled geospatial libraries
+conda create -n wapor2 -c conda-forge python=3.11 gdal rasterio geopandas shapely pyproj scipy numpy pandas xarray netcdf4 requests pytest -y
+
+# 2. Activate the environment
+conda activate wapor2
+
+# 3. Install the official Python MCP SDK and wapordl (without overwriting conda GDAL)
+python -m pip install "mcp>=2.0"
+python -m pip install --no-deps wapordl
+```
+
+### 3. Find Your Exact Python & `server.py` Paths
+
+You will need two absolute paths to connect the server to any AI agent:
+1. **`<PYTHON_PATH>`** — the full path to the `wapor2` Python executable:
+   - **Windows:** `C:/Users/<YourUser>/.conda/envs/wapor2/python.exe` *(find via `where.exe python` after `conda activate wapor2`)*
+   - **macOS / Linux:** `/Users/<YourUser>/miniconda3/envs/wapor2/bin/python` *(find via `which python` after `conda activate wapor2`)*
+2. **`<SERVER_PATH>`** — the full path to `server.py` in your cloned repo:
+   - **Windows:** `D:/WaPOR/server.py`
+   - **macOS / Linux:** `/path/to/wapor-v3-mcp/server.py`
+
+> **Note:** `wapor_client.py` automatically configures `GDAL_DATA`, `GDAL_DRIVER_PATH`, `PROJ_LIB`, and `PATH` at startup, so AI agents can invoke `<PYTHON_PATH> <SERVER_PATH>` directly without needing to run `conda activate` first.
 
 ---
 
-## Running the Server
+## Step 2: How to Connect the MCP Server to Any AI Agent
 
-### 1. Standard Input/Output (`stdio` — default for desktop MCP clients)
-
-```powershell
-C:\Users\Win\.conda\envs\wapor2\python.exe d:\WaPOR\server.py
-```
-
-### 2. Streamable HTTP (`--transport streamable-http`)
-
-```powershell
-C:\Users\Win\.conda\envs\wapor2\python.exe d:\WaPOR\server.py --transport streamable-http --host 127.0.0.1 --port 8000 --path /mcp
-```
-
-Optional environment variables:
-- `WAPOR_MCP_CACHE_DIR`: Override default raster cache directory (`d:\WaPOR\cache`).
-- `WAPOR_MCP_LOG_FILE`: Override default JSONL tool-call log path (`d:\WaPOR\logs\tool_calls.jsonl`).
+The server supports both standard MCP transports:
+- **`stdio` (Standard Input/Output):** Default mode for local desktop AI agents and IDEs.
+- **`streamable-http` (HTTP Endpoint):** For cloud agents, web backends, multi-agent frameworks, or remote connections.
 
 ---
 
-## Antigravity MCP Configuration
+### A. Claude Desktop
 
-Per the official [Google Antigravity MCP Documentation](https://antigravity.google/docs/mcp), global MCP servers are registered under `"mcpServers"` in `~/.gemini/config/mcp_config.json` (`C:\Users\Win\.gemini\config\mcp_config.json` on Windows).
-
-### Local `stdio` Configuration (Recommended)
-
-Add `"wapor-v3"` to `C:\Users\Win\.gemini\config\mcp_config.json`:
+1. Open Claude Desktop and go to **Settings (`Ctrl+,` or `Cmd+,`) → Developer → Edit Config**, or open the file directly:
+   - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+   - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+2. Add `"wapor-v3"` under `"mcpServers"`:
 
 ```json
 {
@@ -85,7 +97,49 @@ Add `"wapor-v3"` to `C:\Users\Win\.gemini\config\mcp_config.json`:
     "wapor-v3": {
       "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
       "args": [
-        "d:/WaPOR/server.py"
+        "D:/WaPOR/server.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+3. Restart Claude Desktop. Click the **Tools / Search & Tools** icon in the chat box to verify that the 6 `wapor-v3` tools appear.
+
+---
+
+### B. Claude Code (CLI)
+
+Run a single command in your terminal to register `wapor-v3` globally or for your current project:
+
+```bash
+claude mcp add wapor-v3 -- "C:/Users/Win/.conda/envs/wapor2/python.exe" "D:/WaPOR/server.py"
+```
+
+Verify registration with:
+
+```bash
+claude mcp list
+```
+
+---
+
+### C. Google Antigravity & Gemini CLI
+
+Add `"wapor-v3"` to your MCP configuration file:
+- **Google Antigravity:** `C:\Users\<YourUser>\.gemini\config\mcp_config.json` (or `~/.gemini/config/mcp_config.json`)
+- **Gemini CLI:** `~/.gemini/settings.json`
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
+      "args": [
+        "D:/WaPOR/server.py"
       ],
       "env": {
         "PYTHONUTF8": "1",
@@ -96,9 +150,118 @@ Add `"wapor-v3"` to `C:\Users\Win\.gemini\config\mcp_config.json`:
 }
 ```
 
-### Remote / Local Streamable HTTP Alternative
+In Antigravity, open **Additional Options (`...`) → MCP Servers** to view or reload `"wapor-v3"`.
 
-If running `server.py --transport streamable-http --port 8000`, configure via `"url"`:
+---
+
+### D. Cursor IDE
+
+1. Create `.cursor/mcp.json` in your workspace (or edit `~/.cursor/mcp.json` for global access), or go to **Cursor Settings → MCP → Add new global MCP server**:
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
+      "args": [
+        "D:/WaPOR/server.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+---
+
+### E. Windsurf (Codeium)
+
+Open `~/.codeium/windsurf/mcp_config.json` (or click the **Hammer / MCP icon → Configure** in Windsurf Cascade) and add:
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
+      "args": [
+        "D:/WaPOR/server.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+---
+
+### F. VS Code (GitHub Copilot Agent Mode)
+
+Create `.vscode/mcp.json` in your project folder (or add to your VS Code `settings.json`):
+
+```json
+{
+  "servers": {
+    "wapor-v3": {
+      "type": "stdio",
+      "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
+      "args": [
+        "D:/WaPOR/server.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+---
+
+### G. Cline / Roo Code (VS Code Extensions)
+
+Open the **MCP Servers** tab in Cline or Roo Code, click **Edit MCP Settings** (`cline_mcp_settings.json`), and add:
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "C:/Users/Win/.conda/envs/wapor2/python.exe",
+      "args": [
+        "D:/WaPOR/server.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "list_variables",
+        "list_l3_regions",
+        "get_dataset_info"
+      ]
+    }
+  }
+}
+```
+
+---
+
+### H. Connecting via Streamable HTTP (OpenAI Agents SDK, LangChain, Web & Cloud Agents)
+
+If your AI agent connects over HTTP rather than local `stdio`, start `server.py` with `--transport streamable-http`:
+
+```bash
+C:/Users/Win/.conda/envs/wapor2/python.exe D:/WaPOR/server.py --transport streamable-http --host 127.0.0.1 --port 8000 --path /mcp
+```
+
+Then point any HTTP-capable MCP client to `http://127.0.0.1:8000/mcp`:
 
 ```json
 {
@@ -110,13 +273,46 @@ If running `server.py --transport streamable-http --port 8000`, configure via `"
 }
 ```
 
-> **Tip:** In Antigravity, open **Additional Options (`...`) > MCP Servers** to inspect active servers or reload `"wapor-v3"` after editing code in `server.py` or `wapor_client.py`.
+---
+
+### I. Connecting from a Custom Python AI Agent (`mcp` SDK / LangChain / OpenAI Agents)
+
+You can connect any custom Python agent directly to `server.py` using the official `mcp` client:
+
+```python
+import asyncio
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+async def run_agent_query():
+    server_params = StdioServerParameters(
+        command="C:/Users/Win/.conda/envs/wapor2/python.exe",
+        args=["D:/WaPOR/server.py"],
+        env={"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+
+            # 1. Discover all 6 tools
+            tools = await session.list_tools()
+            print("Connected tools:", [t.name for t in tools.tools])
+
+            # 2. Call a tool (e.g., check which 20 m Level-3 region covers a point in Egypt)
+            result = await session.call_tool(
+                "list_l3_regions",
+                arguments={"point": [32.0538, 30.6032]},
+            )
+            print(result.content[0].text)
+
+asyncio.run(run_agent_query())
+```
 
 ---
 
-## Tools & Example Prompts (One Prompt per Tool)
+## Available MCP Tools & Example Prompts
 
-The server exposes **6 core MCP tools** (no reliance on MCP resources, prompts, sampling, or elicitation, ensuring compatibility with any MCP client):
+The server exposes **6 core MCP tools** (no reliance on non-standard MCP extensions, ensuring 100% compatibility with every MCP client):
 
 ### 1. `list_variables`
 Lists verified WaPOR v3 variable codes (`L1-*`, `L2-*`, `L3-*`), descriptions, spatial resolutions, frequencies (`E`, `D`, `M`, `A`), trimmed physical units, scale factors, and rate-vs-total notes.
@@ -125,7 +321,7 @@ Lists verified WaPOR v3 variable codes (`L1-*`, `L2-*`, `L3-*`), descriptions, s
 > *"Use `wapor-v3` `list_variables` to list all Level-3 (`L3`) dekadal (`D`) variables in WaPOR v3 along with their physical units and scale factors."*
 
 ### 2. `list_l3_regions`
-Lists all 37 live FAO WaPOR v3 Level-3 (20 m) irrigated regions with 3-letter codes, country/scheme names, local UTM EPSG codes, and WGS84 bounding boxes, optionally filtered by coordinates or text.
+Lists all live FAO WaPOR v3 Level-3 (20 m) irrigated regions with 3-letter codes, country/scheme names, local UTM EPSG codes, and WGS84 bounding boxes, optionally filtered by coordinates or text.
 
 > **Example prompt:**
 > *"Use `wapor-v3` `list_l3_regions` to check which 20 m Level-3 irrigated region covers coordinates `[32.0538, 30.6032]` in Egypt and report its 3-letter code and UTM projection."*
@@ -140,19 +336,31 @@ Queries live FAO GISMGR 2.0 catalog metadata (`https://data.apps.fao.org/gismgr/
 Downloads (or loads from `cache/`) native-resolution Cloud-Optimized GeoTIFF subsets, masks nodata pixels before scaling, applies the verified scale factor, and returns a per-timestep spatial statistic (`mean`, `min`, `max`, `median`, `std`) in native daily rates (`convert_dekad_to_total=False`) or dekad totals (`convert_dekad_to_total=True`).
 
 > **Example prompt:**
-> *"Use `wapor-v3` `get_timeseries` to compute the dekadal mean `L3-AETI-D` time series for `d:/WaPOR/tests/Pivot_2_Satellite_Circle.geojson` from `2024-11-21` to `2025-05-31`, both as daily rates (`mm/day`) and as dekadal totals (`convert_dekad_to_total=True`)."*
+> *"Use `wapor-v3` `get_timeseries` to compute the dekadal mean `L3-AETI-D` time series for `tests/Pivot_2_Satellite_Circle.geojson` from `2024-11-21` to `2025-05-31`, both as daily rates (`mm/day`) and as dekadal totals (`convert_dekad_to_total=True`)."*
 
 ### 5. `get_area_summary`
 Computes overall period summary statistics (`mean`, `time_weighted_mean`, `min`, `max`, `std`, `valid_pixel_count`, and accumulated `period_cumulative_total`) over a study area and date window.
 
 > **Example prompt:**
-> *"Use `wapor-v3` `get_area_summary` on `d:/WaPOR/tests/Pivot_2_Satellite_Circle.geojson` for `L3-NPP-D` between `2024-11-21` and `2025-05-31`, and report the mean daily carbon flux (`gC/m²/day`), valid pixel count, and cumulative seasonal NPP (`gC/m²`)."*
+> *"Use `wapor-v3` `get_area_summary` on `tests/Pivot_2_Satellite_Circle.geojson` for `L3-NPP-D` between `2024-11-21` and `2025-05-31`, and report the mean daily carbon flux (`gC/m²/day`), valid pixel count, and cumulative seasonal NPP (`gC/m²`)."*
 
 ### 6. `manage_cache`
 Inspects (`status` or `list`) or clears (`clear`) cached GeoTIFF files in `cache/`, reporting disk usage and original UTC `download_date` timestamps for thesis reproducibility.
 
 > **Example prompt:**
 > *"Use `wapor-v3` `manage_cache` with `action='list'` to show all locally cached WaPOR v3 GeoTIFF subsets, their sizes, and their UTC download timestamps."*
+
+---
+
+## Spatial Weak-Point Diagnostics Engine (`weakpoints.py`)
+
+Alongside the MCP server, `weakpoints.py` and `weakpoints_config.toml` provide pixel-level spatial diagnostics on cached WaPOR v3 GeoTIFF stacks:
+
+- **Inward Boundary Buffer (`default_inward_buffer_m = 30.0`):** Erodes field polygons inward before computing spatial anomalies so mixed boundary pixels (roads, canals, bare soil borders) do not create false low-performing zones.
+- **Per-Dekad Spatial Z-Scores (`weak_z_threshold = -1.5`):** Identifies statistically underperforming interior pixels relative to the field's own spatial mean and standard deviation on each timestep.
+- **Connected Low-Performing Zones (`8-connectivity`, `min_zone_area_ha = 0.12`):** Clusters weak pixels into contiguous zones and strictly reports **`WHERE`** (`bbox_wgs84`, `centroid_lon`, `centroid_lat`), **`WHEN`** (`start_date`, `end_date`), **`HOW LARGE`** (`area_ha`, `pixel_count`), and **`WHICH INDICATOR`** (`variable`, `unit`, `mean_value`, `mean_z_score`).
+- **Multi-Timestep Persistence (`min_consecutive_dekads = 2`):** Distinguishes chronic recurring weak zones from single-dekad operational anomalies.
+- **Irrigation Uniformity Metrics:** Computes Christiansen Uniformity ($\text{CU \%}$), Low-Quarter Distribution Uniformity ($\text{DU}_{\text{lq}} \%$), and Spatial Coefficient of Variation ($\text{CV \%}$) with near-zero mean guards.
 
 ---
 
@@ -170,26 +378,21 @@ Inspects (`status` or `list`) or clears (`clear`) cached GeoTIFF files in `cache
 
 ### 1. MCP Inspector CLI Check
 
-```powershell
+```bash
 npx -y @modelcontextprotocol/inspector --cli --config C:/Users/Win/.gemini/config/mcp_config.json --server wapor-v3 --method tools/list --strict
 ```
 
 ### 2. Automated Test Suite (`pytest`)
 
-```powershell
-C:\Users\Win\.conda\envs\wapor2\python.exe -m pytest -v
+```bash
+python -m pytest -v
 ```
 
-### 3. Thesis Reference Accuracy Evaluation (Step 5)
+### 3. Thesis Reference Accuracy Evaluation
 
-```powershell
-C:\Users\Win\.conda\envs\wapor2\python.exe d:\WaPOR\tests\evaluate_accuracy.py
+```bash
+python tests/evaluate_accuracy.py
 ```
-
-Generates:
-- `tests/reference_values.csv`: Long-format reference dataset (`area,variable,dekad_start_date,days,raw_value,unit`).
-- `logs/accuracy_eval_tool_calls.jsonl`: Complete MCP `stdio` request/response log for the evaluation run.
-- `tests/accuracy_comparison_results.csv` & `tests/accuracy_summary_report.json`: Absolute/relative errors, tolerance pass/fail counts (`±0.01 mm/day` rates, `±0.05 mm` totals), upstream `wapordl` / FAO Cloud API verification (`<= 5 × 10⁻⁷` max difference), center-pivot perimeter mixed-pixel analysis, and the list of unverified WaPOR v3 variable codes.
 
 ---
 
@@ -197,5 +400,5 @@ Generates:
 
 - FAO WaPOR v3 Portal & GISMGR 2.0 Catalog: https://data.apps.fao.org/wapor/
 - FAO `wapordl` Library Repository: https://bitbucket.org/cioapps/wapordl/
-- Model Context Protocol Specification & Python SDK v2: https://py.sdk.modelcontextprotocol.io/v2/
+- Model Context Protocol Specification & Python SDK: https://modelcontextprotocol.io/
 - Google Antigravity MCP Documentation: https://antigravity.google/docs/mcp
