@@ -1,0 +1,35 @@
+name: WaPOR v3 MCP & FastAPI CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -l {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Miniforge / Conda environment
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-variant: Miniforge3
+          miniforge-version: latest
+          use-mamba: true
+          activate-environment: wapor2
+          environment-file: environment.yml
+
+      - name: Verify GDAL, Rasterio, and WaPORDL environment
+        run: |
+          python -c "import wapor_client, weakpoints, wapor_core, server, api; print('Imports OK')"
+
+      - name: Run Offline Unit, Synthetic & FastAPI Test Suite
+        run: |
+          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_api_and_growth_stages.py -v

@@ -91,3 +91,57 @@ low_quarter_fraction = 0.25
 min_christiansen_cu_pct = 85.0
 min_low_quarter_du_pct = 75.0
 max_spatial_cv = 0.10
+
+[growth_stages]
+# Seasonal crop growth-stage partitioning (FAO-56 Paper 56 four-stage framework:
+# Allen et al. 1998 — Initial/Establishment, Crop Development, Mid-Season/Peak, Late-Season/Senescence).
+#
+# Normalized cumulative season-day boundaries [0.0 .. 1.0] used to partition an observed
+# cropping window into 4 consecutive phenological phases:
+#   - establishment : [0.00, establishment_end_fraction)   (typically first 15-20% of season)
+#   - development   : [establishment_end_fraction, development_end_fraction) (20-45% of season)
+#   - peak          : [development_end_fraction, peak_end_fraction)          (45-80% of season)
+#   - senescence    : [peak_end_fraction, 1.00]                              (final 20% of season)
+establishment_end_fraction = 0.20
+development_end_fraction = 0.45
+peak_end_fraction = 0.80
+
+# Expected reference Transpiration Fraction (T / AETI) thresholds per growth stage
+# (used for diagnostic comparison, never for inventing values):
+establishment_expected_max_t_frac = 0.40
+development_expected_min_t_frac = 0.35
+peak_expected_min_t_frac = 0.70
+senescence_expected_max_t_frac = 0.75
+
+# Minimum number of timesteps (dekads) and minimum total calendar days required to
+# split a period into 4 growth stages without warning of an incomplete/short window.
+min_dekads_for_growth_stages = 4
+min_season_days_for_growth_stages = 40
+
+[magic_selection]
+# Connected-pixel similarity flood-fill parameters for the interactive Magic Selection tool:
+# When a user clicks a pixel at (lon, lat) on a loaded/probed raster (e.g. AETI, NPP, NDVI),
+# connected neighboring pixels (8-connectivity) within `relative_tolerance_pct` (or
+# `min_abs_tolerance` in physical units) of the seed pixel value are grouped into a contiguous
+# field/zone polygon (capped at `max_magic_area_ha`).
+relative_tolerance_pct = 22.0
+min_abs_tolerance = 0.35
+max_magic_area_ha = 2500.0
+min_magic_pixels = 3
+
+[cache_and_network]
+# TTL (in hours) for cached live catalog responses (e.g. l3_regions.json, v2/v3 workspace lists).
+l3_catalog_ttl_hours = 24.0
+
+# FAO WaPOR v3 reprocesses recent dekadal rasters (from preliminary to final) over
+# approximately 6 dekads (~60-65 days). Cached GeoTIFFs whose requested period overlaps
+# the last `reprocessing_window_days` days expire after `recent_raster_ttl_hours`.
+reprocessing_window_dekads = 6
+reprocessing_window_days = 65
+recent_raster_ttl_hours = 24.0
+
+# HTTP retry with exponential backoff and request timeout for FAO GISMGR 2.0 requests.
+http_timeout_seconds = 25.0
+http_max_retries = 3
+http_backoff_factor = 0.75
+

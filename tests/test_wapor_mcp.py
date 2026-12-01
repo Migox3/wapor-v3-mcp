@@ -405,6 +405,13 @@ def test_mcp_inproc_tools_errors_and_jsonl_logging(
                 "get_timeseries",
                 "get_area_summary",
                 "manage_cache",
+                "recommend_wapor_setup",
+                "compute_derived_indicator",
+                "analyze_spatial_weakpoints",
+                "analyze_growth_stages",
+                "get_nearby_validation",
+                "list_references",
+                "search_references",
             ]
             for tool in tools_res.tools:
                 assert tool.description and len(tool.description) > 120
@@ -468,7 +475,7 @@ def test_mcp_stdio_subprocess_roundtrip(tmp_path: Path) -> None:
     async def _run() -> None:
         async with Client(params) as client:
             tools_res = await client.list_tools()
-            assert len(tools_res.tools) == 6
+            assert len(tools_res.tools) == 13
             cache_res = await client.call_tool("manage_cache", {"action": "status"})
             assert cache_res.is_error is False
             data = json.loads(cache_res.content[0].text)

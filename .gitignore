@@ -4,6 +4,7 @@ Apps/
 # Exclude local raster cache, logs, and virtual environments
 cache/
 logs/
+references/pdfs/
 wapor/
 .venv/
 venv/

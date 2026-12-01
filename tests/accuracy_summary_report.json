@@ -1,27 +1,55 @@
 {
-  "reference_source_csv": "tests\\dekadal_timeseries_all_metrics.csv",
+  "raw_data_policy": "Evaluates strictly raw FAO WaPOR v3 catalog rasters pulled directly from FAO GISMGR 2.0 using official per-band scale factors and nodata masking only. No post-processed or bias-corrected columns are used anywhere.",
   "reference_long_csv": "tests\\reference_values.csv",
   "comparison_results_csv": "tests\\accuracy_comparison_results.csv",
   "tool_call_log_jsonl": "logs\\accuracy_eval_tool_calls.jsonl",
-  "logged_mcp_tool_calls_count": 21,
+  "logged_mcp_tool_calls_count": 51,
   "total_reference_rows": 342,
-  "evaluated_reference_rows": 114,
-  "skipped_reference_rows_missing_geojson": {
-    "Pivot 1 (Arc)": 114,
-    "Combined Scheme (58.03 ha)": 114
-  },
-  "study_area_evaluated": {
-    "area_label": "Pivot 2 (Circle)",
-    "geojson_file": "tests/Pivot_2_Satellite_Circle.geojson",
-    "l3_region_used": "ENO",
-    "bbox_wgs84": [
-      32.050327,
-      30.600165,
-      32.057318,
-      30.606212
-    ],
-    "valid_pixels_unbuffered_all_touched": 952,
-    "valid_pixels_interior_core": 804
+  "evaluated_reference_rows": 342,
+  "skipped_reference_rows_missing_geojson": {},
+  "study_areas_evaluated": {
+    "Pivot 1 (Arc)": {
+      "area_label": "Pivot 1 (Arc)",
+      "geojson_file": "tests/Pivot_1_Satellite_Arc.geojson",
+      "l3_region_used": "ENO",
+      "area_km2": 0.2277,
+      "bbox_wgs84": [
+        32.049962,
+        30.605347,
+        32.056371,
+        30.611049
+      ],
+      "valid_pixels_unbuffered_all_touched": 645,
+      "valid_pixels_interior_core": 478
+    },
+    "Pivot 2 (Circle)": {
+      "area_label": "Pivot 2 (Circle)",
+      "geojson_file": "tests/Pivot_2_Satellite_Circle.geojson",
+      "l3_region_used": "ENO",
+      "area_km2": 0.353,
+      "bbox_wgs84": [
+        32.050327,
+        30.600165,
+        32.057318,
+        30.606212
+      ],
+      "valid_pixels_unbuffered_all_touched": 952,
+      "valid_pixels_interior_core": 804
+    },
+    "Combined Scheme (58.03 ha)": {
+      "area_label": "Combined Scheme (58.03 ha)",
+      "geojson_file": "tests/Combined_Scheme_58ha.geojson",
+      "l3_region_used": "ENO",
+      "area_km2": 0.5609,
+      "bbox_wgs84": [
+        32.049962,
+        30.600165,
+        32.057318,
+        30.611049
+      ],
+      "valid_pixels_unbuffered_all_touched": 1524,
+      "valid_pixels_interior_core": 1257
+    }
   },
   "dataset_metadata_verified": {
     "L3-AETI-D": {
@@ -49,124 +77,468 @@
       "pixel_size_m": 20.0
     }
   },
+  "upstream_live_wapor_api_agreement": [
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-AETI-D",
+      "max_abs_diff_vs_wapordl_local": 4.1e-05,
+      "mae_vs_wapordl_local": 2.121e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.3e-07
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-T-D",
+      "max_abs_diff_vs_wapordl_local": 5e-05,
+      "mae_vs_wapordl_local": 2.958e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.9e-07
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-NPP-D",
+      "max_abs_diff_vs_wapordl_local": 0.0,
+      "mae_vs_wapordl_local": 0.0,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.7e-07
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-AETI-D",
+      "max_abs_diff_vs_wapordl_local": 4.9e-05,
+      "mae_vs_wapordl_local": 2.516e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 5e-07
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-T-D",
+      "max_abs_diff_vs_wapordl_local": 4.9e-05,
+      "mae_vs_wapordl_local": 2.805e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.7e-07
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-NPP-D",
+      "max_abs_diff_vs_wapordl_local": 0.0,
+      "mae_vs_wapordl_local": 0.0,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.8e-07
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-AETI-D",
+      "max_abs_diff_vs_wapordl_local": 4.9e-05,
+      "mae_vs_wapordl_local": 2.858e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.9e-07
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-T-D",
+      "max_abs_diff_vs_wapordl_local": 5e-05,
+      "mae_vs_wapordl_local": 2.495e-05,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 5e-07
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-NPP-D",
+      "max_abs_diff_vs_wapordl_local": 0.0,
+      "mae_vs_wapordl_local": 0.0,
+      "max_abs_diff_vs_fao_cloud_zonalstats": 4.5e-07
+    }
+  ],
   "series_error_summary": [
     {
       "variable": "L3-AETI-D",
       "series_type": "rate",
       "unit": "mm/day",
-      "n_dekads": 19,
+      "n_dekads": 57,
       "tolerance": 0.01,
-      "pass_count_unbuffered_geojson": 5,
-      "fail_count_unbuffered_geojson": 14,
-      "mean_signed_bias": -0.097125,
-      "mae": 0.100354,
-      "rmse": 0.137516,
+      "pass_count_unbuffered_geojson": 12,
+      "fail_count_unbuffered_geojson": 45,
+      "mean_signed_bias": -0.104612,
+      "mae": 0.106196,
+      "rmse": 0.139071,
       "max_abs_error": 0.297542,
-      "mean_rel_error_pct": 4.4085,
-      "max_rel_error_pct": 6.8378,
+      "mean_rel_error_pct": 4.6403,
+      "max_rel_error_pct": 7.5614,
       "zero_reference_count_excluded_from_rel_pct": 0,
-      "interior_core_mae": 0.003499,
-      "interior_core_max_abs_error": 0.008408,
-      "interior_core_pass_count": 19
+      "interior_core_mae": 0.029281,
+      "interior_core_max_abs_error": 0.171715,
+      "interior_core_pass_count": 31
     },
     {
       "variable": "L3-AETI-D",
       "series_type": "total",
       "unit": "mm",
-      "n_dekads": 19,
+      "n_dekads": 57,
       "tolerance": 0.05,
-      "pass_count_unbuffered_geojson": 1,
-      "fail_count_unbuffered_geojson": 18,
-      "mean_signed_bias": -0.974126,
-      "mae": 1.007309,
-      "rmse": 1.394702,
-      "max_abs_error": 3.272962,
-      "mean_rel_error_pct": 4.4085,
-      "max_rel_error_pct": 6.8378,
+      "pass_count_unbuffered_geojson": 5,
+      "fail_count_unbuffered_geojson": 52,
+      "mean_signed_bias": -1.050444,
+      "mae": 1.06648,
+      "rmse": 1.410039,
+      "max_abs_error": 3.284423,
+      "mean_rel_error_pct": 4.6372,
+      "max_rel_error_pct": 7.1787,
       "zero_reference_count_excluded_from_rel_pct": 0,
-      "interior_core_mae": 0.034728,
-      "interior_core_max_abs_error": 0.078259,
-      "interior_core_pass_count": 13
+      "interior_core_mae": 0.293831,
+      "interior_core_max_abs_error": 1.88887,
+      "interior_core_pass_count": 21
     },
     {
       "variable": "L3-T-D",
       "series_type": "rate",
       "unit": "mm/day",
-      "n_dekads": 19,
+      "n_dekads": 57,
       "tolerance": 0.01,
-      "pass_count_unbuffered_geojson": 3,
-      "fail_count_unbuffered_geojson": 16,
-      "mean_signed_bias": -0.095346,
-      "mae": 0.100711,
-      "rmse": 0.136553,
-      "max_abs_error": 0.290672,
-      "mean_rel_error_pct": 6.3543,
-      "max_rel_error_pct": 13.4457,
-      "zero_reference_count_excluded_from_rel_pct": 3,
-      "interior_core_mae": 0.003909,
-      "interior_core_max_abs_error": 0.009428,
-      "interior_core_pass_count": 19
+      "pass_count_unbuffered_geojson": 10,
+      "fail_count_unbuffered_geojson": 47,
+      "mean_signed_bias": -0.103088,
+      "mae": 0.106352,
+      "rmse": 0.138343,
+      "max_abs_error": 0.290682,
+      "mean_rel_error_pct": 10.1014,
+      "max_rel_error_pct": 139.5,
+      "zero_reference_count_excluded_from_rel_pct": 4,
+      "interior_core_mae": 0.028222,
+      "interior_core_max_abs_error": 0.170586,
+      "interior_core_pass_count": 32
     },
     {
       "variable": "L3-T-D",
       "series_type": "total",
       "unit": "mm",
-      "n_dekads": 19,
+      "n_dekads": 57,
       "tolerance": 0.05,
-      "pass_count_unbuffered_geojson": 0,
-      "fail_count_unbuffered_geojson": 19,
-      "mean_signed_bias": -0.95615,
-      "mae": 1.011148,
-      "rmse": 1.385022,
-      "max_abs_error": 3.197395,
-      "mean_rel_error_pct": 6.3543,
-      "max_rel_error_pct": 13.4454,
+      "pass_count_unbuffered_geojson": 4,
+      "fail_count_unbuffered_geojson": 53,
+      "mean_signed_bias": -1.036232,
+      "mae": 1.067999,
+      "rmse": 1.404115,
+      "max_abs_error": 3.227507,
+      "mean_rel_error_pct": 11.4677,
+      "max_rel_error_pct": 123.0975,
       "zero_reference_count_excluded_from_rel_pct": 3,
-      "interior_core_mae": 0.039645,
-      "interior_core_max_abs_error": 0.094279,
-      "interior_core_pass_count": 13
+      "interior_core_mae": 0.282162,
+      "interior_core_max_abs_error": 1.876444,
+      "interior_core_pass_count": 23
     },
     {
       "variable": "L3-NPP-D",
       "series_type": "rate",
       "unit": "gC/m²/day",
-      "n_dekads": 19,
+      "n_dekads": 57,
       "tolerance": 0.01,
-      "pass_count_unbuffered_geojson": 1,
-      "fail_count_unbuffered_geojson": 18,
-      "mean_signed_bias": -0.172263,
-      "mae": 0.180774,
-      "rmse": 0.243714,
-      "max_abs_error": 0.488681,
-      "mean_rel_error_pct": 8.0313,
-      "max_rel_error_pct": 40.235,
+      "pass_count_unbuffered_geojson": 4,
+      "fail_count_unbuffered_geojson": 53,
+      "mean_signed_bias": -0.189618,
+      "mae": 0.194433,
+      "rmse": 0.252803,
+      "max_abs_error": 0.493434,
+      "mean_rel_error_pct": 8.5364,
+      "max_rel_error_pct": 69.24,
       "zero_reference_count_excluded_from_rel_pct": 1,
-      "interior_core_mae": 0.006563,
-      "interior_core_max_abs_error": 0.023458,
-      "interior_core_pass_count": 14
+      "interior_core_mae": 0.057632,
+      "interior_core_max_abs_error": 0.33709,
+      "interior_core_pass_count": 26
     },
     {
       "variable": "L3-NPP-D",
       "series_type": "total",
       "unit": "gC/m²",
+      "n_dekads": 57,
+      "tolerance": 0.05,
+      "pass_count_unbuffered_geojson": 2,
+      "fail_count_unbuffered_geojson": 55,
+      "mean_signed_bias": -1.906648,
+      "mae": 1.954341,
+      "rmse": 2.556691,
+      "max_abs_error": 5.168221,
+      "mean_rel_error_pct": 9.18,
+      "max_rel_error_pct": 111.5525,
+      "zero_reference_count_excluded_from_rel_pct": 1,
+      "interior_core_mae": 0.575667,
+      "interior_core_max_abs_error": 3.504144,
+      "interior_core_pass_count": 20
+    }
+  ],
+  "per_area_error_summary": [
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-AETI-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.10887,
+      "max_abs_error": 0.275039,
+      "pass_count_unbuffered": 3,
+      "interior_core_mae": 0.066228,
+      "interior_core_pass_count": 4
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-AETI-D",
+      "series_type": "total",
+      "unit": "mm",
       "n_dekads": 19,
       "tolerance": 0.05,
-      "pass_count_unbuffered_geojson": 0,
-      "fail_count_unbuffered_geojson": 19,
-      "mean_signed_bias": -1.726542,
+      "mae": 1.096226,
+      "max_abs_error": 3.025426,
+      "pass_count_unbuffered": 2,
+      "interior_core_mae": 0.66841,
+      "interior_core_pass_count": 2
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-T-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.109115,
+      "max_abs_error": 0.273953,
+      "pass_count_unbuffered": 3,
+      "interior_core_mae": 0.063444,
+      "interior_core_pass_count": 4
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-T-D",
+      "series_type": "total",
+      "unit": "mm",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.099164,
+      "max_abs_error": 3.013488,
+      "pass_count_unbuffered": 2,
+      "interior_core_mae": 0.639439,
+      "interior_core_pass_count": 2
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-NPP-D",
+      "series_type": "rate",
+      "unit": "gC/m²/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.204902,
+      "max_abs_error": 0.476271,
+      "pass_count_unbuffered": 2,
+      "interior_core_mae": 0.131395,
+      "interior_core_pass_count": 4
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-NPP-D",
+      "series_type": "total",
+      "unit": "gC/m²",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 2.060076,
+      "max_abs_error": 5.085377,
+      "pass_count_unbuffered": 1,
+      "interior_core_mae": 1.320954,
+      "interior_core_pass_count": 2
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-AETI-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.100354,
+      "max_abs_error": 0.297542,
+      "pass_count_unbuffered": 5,
+      "interior_core_mae": 0.003499,
+      "interior_core_pass_count": 19
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-AETI-D",
+      "series_type": "total",
+      "unit": "mm",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.007309,
+      "max_abs_error": 3.272962,
+      "pass_count_unbuffered": 1,
+      "interior_core_mae": 0.034728,
+      "interior_core_pass_count": 13
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-T-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.100711,
+      "max_abs_error": 0.290672,
+      "pass_count_unbuffered": 3,
+      "interior_core_mae": 0.003909,
+      "interior_core_pass_count": 19
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-T-D",
+      "series_type": "total",
+      "unit": "mm",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.011148,
+      "max_abs_error": 3.197395,
+      "pass_count_unbuffered": 0,
+      "interior_core_mae": 0.039645,
+      "interior_core_pass_count": 13
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-NPP-D",
+      "series_type": "rate",
+      "unit": "gC/m²/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.180774,
+      "max_abs_error": 0.488681,
+      "pass_count_unbuffered": 1,
+      "interior_core_mae": 0.006563,
+      "interior_core_pass_count": 14
+    },
+    {
+      "area": "Pivot 2 (Circle)",
+      "variable": "L3-NPP-D",
+      "series_type": "total",
+      "unit": "gC/m²",
+      "n_dekads": 19,
+      "tolerance": 0.05,
       "mae": 1.813534,
-      "rmse": 2.46236,
       "max_abs_error": 5.168221,
-      "mean_rel_error_pct": 8.0313,
-      "max_rel_error_pct": 40.2347,
-      "zero_reference_count_excluded_from_rel_pct": 1,
+      "pass_count_unbuffered": 0,
       "interior_core_mae": 0.065662,
-      "interior_core_max_abs_error": 0.258035,
       "interior_core_pass_count": 12
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-AETI-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.109364,
+      "max_abs_error": 0.294948,
+      "pass_count_unbuffered": 4,
+      "interior_core_mae": 0.018116,
+      "interior_core_pass_count": 8
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-AETI-D",
+      "series_type": "total",
+      "unit": "mm",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.095904,
+      "max_abs_error": 3.284423,
+      "pass_count_unbuffered": 2,
+      "interior_core_mae": 0.178355,
+      "interior_core_pass_count": 6
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-T-D",
+      "series_type": "rate",
+      "unit": "mm/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.109229,
+      "max_abs_error": 0.290682,
+      "pass_count_unbuffered": 4,
+      "interior_core_mae": 0.017312,
+      "interior_core_pass_count": 9
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-T-D",
+      "series_type": "total",
+      "unit": "mm",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.093686,
+      "max_abs_error": 3.227507,
+      "pass_count_unbuffered": 2,
+      "interior_core_mae": 0.167404,
+      "interior_core_pass_count": 8
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-NPP-D",
+      "series_type": "rate",
+      "unit": "gC/m²/day",
+      "n_dekads": 19,
+      "tolerance": 0.01,
+      "mae": 0.197623,
+      "max_abs_error": 0.493434,
+      "pass_count_unbuffered": 1,
+      "interior_core_mae": 0.034936,
+      "interior_core_pass_count": 8
+    },
+    {
+      "area": "Combined Scheme (58.03 ha)",
+      "variable": "L3-NPP-D",
+      "series_type": "total",
+      "unit": "gC/m²",
+      "n_dekads": 19,
+      "tolerance": 0.05,
+      "mae": 1.989411,
+      "max_abs_error": 5.150536,
+      "pass_count_unbuffered": 1,
+      "interior_core_mae": 0.340386,
+      "interior_core_pass_count": 6
     }
   ],
   "seasonal_cumulative_crosscheck": [
     {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-AETI-D",
+      "unit": "mm",
+      "reference_season_total": 383.97,
+      "mcp_get_area_summary_total": 363.1774,
+      "mcp_sum_of_get_timeseries_totals": 363.1774,
+      "mcp_internal_consistency_diff": 1e-06,
+      "season_abs_error_unbuffered": 20.7926,
+      "season_rel_error_pct_unbuffered": 5.4152,
+      "interior_core_season_total": 396.4895,
+      "interior_core_season_abs_error": 12.5195,
+      "interior_core_season_rel_error_pct": 3.2606
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-T-D",
+      "unit": "mm",
+      "reference_season_total": 320.75,
+      "mcp_get_area_summary_total": 300.1138,
+      "mcp_sum_of_get_timeseries_totals": 300.1138,
+      "mcp_internal_consistency_diff": 2e-06,
+      "season_abs_error_unbuffered": 20.6362,
+      "season_rel_error_pct_unbuffered": 6.4337,
+      "interior_core_season_total": 332.7728,
+      "interior_core_season_abs_error": 12.0228,
+      "interior_core_season_rel_error_pct": 3.7483
+    },
+    {
+      "area": "Pivot 1 (Arc)",
+      "variable": "L3-NPP-D",
+      "unit": "gC/m²",
+      "reference_season_total": 606.15,
+      "mcp_get_area_summary_total": 567.313,
+      "mcp_sum_of_get_timeseries_totals": 567.313,
+      "mcp_internal_consistency_diff": 1e-06,
+      "season_abs_error_unbuffered": 38.837,
+      "season_rel_error_pct_unbuffered": 6.4072,
+      "interior_core_season_total": 631.0191,
+      "interior_core_season_abs_error": 24.8691,
+      "interior_core_season_rel_error_pct": 4.1028
+    },
+    {
+      "area": "Pivot 2 (Circle)",
       "variable": "L3-AETI-D",
       "unit": "mm",
       "reference_season_total": 350.95,
@@ -180,6 +552,7 @@
       "interior_core_season_rel_error_pct": 0.0953
     },
     {
+      "area": "Pivot 2 (Circle)",
       "variable": "L3-T-D",
       "unit": "mm",
       "reference_season_total": 288.07,
@@ -193,6 +566,7 @@
       "interior_core_season_rel_error_pct": 0.0606
     },
     {
+      "area": "Pivot 2 (Circle)",
       "variable": "L3-NPP-D",
       "unit": "gC/m²",
       "reference_season_total": 536.02,
@@ -204,26 +578,48 @@
       "interior_core_season_total": 535.2409,
       "interior_core_season_abs_error": 0.7791,
       "interior_core_season_rel_error_pct": 0.1454
-    }
-  ],
-  "upstream_wapordl_agreement": [
+    },
     {
+      "area": "Combined Scheme (58.03 ha)",
       "variable": "L3-AETI-D",
-      "max_abs_diff_vs_wapordl_local": 4.9e-05,
-      "mae_vs_wapordl_local": 2.516e-05,
-      "max_abs_diff_vs_fao_cloud_zonalstats": 5e-07
+      "unit": "mm",
+      "reference_season_total": 363.9,
+      "mcp_get_area_summary_total": 343.3257,
+      "mcp_sum_of_get_timeseries_totals": 343.3257,
+      "mcp_internal_consistency_diff": 4e-06,
+      "season_abs_error_unbuffered": 20.5743,
+      "season_rel_error_pct_unbuffered": 5.6538,
+      "interior_core_season_total": 367.0211,
+      "interior_core_season_abs_error": 3.1211,
+      "interior_core_season_rel_error_pct": 0.8577
     },
     {
+      "area": "Combined Scheme (58.03 ha)",
       "variable": "L3-T-D",
-      "max_abs_diff_vs_wapordl_local": 4.9e-05,
-      "mae_vs_wapordl_local": 2.805e-05,
-      "max_abs_diff_vs_fao_cloud_zonalstats": 4.7e-07
+      "unit": "mm",
+      "reference_season_total": 300.88,
+      "mcp_get_area_summary_total": 280.6178,
+      "mcp_sum_of_get_timeseries_totals": 280.6178,
+      "mcp_internal_consistency_diff": 0.0,
+      "season_abs_error_unbuffered": 20.2622,
+      "season_rel_error_pct_unbuffered": 6.7343,
+      "interior_core_season_total": 303.9613,
+      "interior_core_season_abs_error": 3.0813,
+      "interior_core_season_rel_error_pct": 1.0241
     },
     {
+      "area": "Combined Scheme (58.03 ha)",
       "variable": "L3-NPP-D",
-      "max_abs_diff_vs_wapordl_local": 0.0,
-      "mae_vs_wapordl_local": 0.0,
-      "max_abs_diff_vs_fao_cloud_zonalstats": 4.8e-07
+      "unit": "gC/m²",
+      "reference_season_total": 563.52,
+      "mcp_get_area_summary_total": 526.4824,
+      "mcp_sum_of_get_timeseries_totals": 526.4824,
+      "mcp_internal_consistency_diff": 1e-06,
+      "season_abs_error_unbuffered": 37.0376,
+      "season_rel_error_pct_unbuffered": 6.5725,
+      "interior_core_season_total": 569.6843,
+      "interior_core_season_abs_error": 6.1643,
+      "interior_core_season_rel_error_pct": 1.0939
     }
   ],
   "verified_wapor_variable_codes": [
@@ -231,6 +627,7 @@
     "L3-T-D",
     "L3-NPP-D"
   ],
+  "variables_without_external_reference_note": "No external ground or CSV reference series exists for these 54/57 WaPOR v3 catalog codes; their catalog codes, units, and scale factors are verified against FAO GISMGR 2.0.",
   "unverified_wapor_variable_codes_count": 54,
   "unverified_wapor_variable_codes_by_level": {
     "L3": [
@@ -294,17 +691,5 @@
       "L1-TBP-A"
     ]
   },
-  "excluded_non_raw_csv_columns": {
-    "aeti_tot_corr": "Post-processed bias-corrected AETI total (0.78 * aeti_tot_raw), not raw WaPOR v3.",
-    "aeti_uncertainty": "Prescribed dekadal uncertainty constant (2.80–3.28), not a WaPOR v3 variable.",
-    "aeti_min": "Sensitivity lower bound (0.70 * aeti_tot_raw), not spatial min of raw WaPOR v3.",
-    "aeti_max": "Sensitivity upper bound (0.85 * aeti_tot_raw), not spatial max of raw WaPOR v3.",
-    "t_tot_corr": "Post-processed bias-corrected T total (0.78 * t_tot_raw), not raw WaPOR v3.",
-    "e_tot_corr": "Derived residual (aeti_tot_corr - t_tot_corr); no raw L3-E-D or L3-I-D column in CSV.",
-    "t_frac_pct": "Derived percentage (100 * t_tot_raw / aeti_tot_raw), not a WaPOR v3 variable.",
-    "npp_tot_corr": "Post-processed bias-corrected NPP total (0.78 * npp_tot_raw), not raw WaPOR v3.",
-    "agbp_kg_ha": "Derived dekadal biomass (~18.89 * npp_tot_corr); WaPOR v3 has no AGBP or dekadal TBP (only annual L*-TBP-A).",
-    "rsm": "Parameterized soil-moisture curve (0.38 + 0.09 * aeti_rate_raw + 0.05 event step), not raw satellite L3-RSM-D."
-  },
-  "cached_datasets_inspected": 9
+  "cached_datasets_inspected": 37
 }

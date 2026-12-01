@@ -142,6 +142,19 @@ class WeakpointsConfig:
     min_christiansen_cu_pct: float
     min_low_quarter_du_pct: float
     max_spatial_cv: float
+    establishment_end_fraction: float = 0.20
+    development_end_fraction: float = 0.45
+    peak_end_fraction: float = 0.80
+    establishment_expected_max_t_frac: float = 0.40
+    development_expected_min_t_frac: float = 0.35
+    peak_expected_min_t_frac: float = 0.70
+    senescence_expected_max_t_frac: float = 0.75
+    min_dekads_for_growth_stages: int = 4
+    min_season_days_for_growth_stages: int = 40
+    magic_relative_tolerance_pct: float = 22.0
+    magic_min_abs_tolerance: float = 0.35
+    magic_max_area_ha: float = 2500.0
+    magic_min_pixels: int = 3
 
 
 def load_config(config_path: str | Path | None = None) -> WeakpointsConfig:
@@ -158,6 +171,8 @@ def load_config(config_path: str | Path | None = None) -> WeakpointsConfig:
     zones = raw["connected_zones"]
     pers = raw["persistence"]
     tu = raw["transpiration_and_uniformity"]
+    gs = raw.get("growth_stages") or {}
+    ms = raw.get("magic_selection") or {}
 
     cfg = WeakpointsConfig(
         default_inward_buffer_m=float(edge["default_inward_buffer_m"]),
@@ -178,6 +193,19 @@ def load_config(config_path: str | Path | None = None) -> WeakpointsConfig:
         min_christiansen_cu_pct=float(tu["min_christiansen_cu_pct"]),
         min_low_quarter_du_pct=float(tu["min_low_quarter_du_pct"]),
         max_spatial_cv=float(tu["max_spatial_cv"]),
+        establishment_end_fraction=float(gs.get("establishment_end_fraction", 0.20)),
+        development_end_fraction=float(gs.get("development_end_fraction", 0.45)),
+        peak_end_fraction=float(gs.get("peak_end_fraction", 0.80)),
+        establishment_expected_max_t_frac=float(gs.get("establishment_expected_max_t_frac", 0.40)),
+        development_expected_min_t_frac=float(gs.get("development_expected_min_t_frac", 0.35)),
+        peak_expected_min_t_frac=float(gs.get("peak_expected_min_t_frac", 0.70)),
+        senescence_expected_max_t_frac=float(gs.get("senescence_expected_max_t_frac", 0.75)),
+        min_dekads_for_growth_stages=int(gs.get("min_dekads_for_growth_stages", 4)),
+        min_season_days_for_growth_stages=int(gs.get("min_season_days_for_growth_stages", 40)),
+        magic_relative_tolerance_pct=float(ms.get("relative_tolerance_pct", 22.0)),
+        magic_min_abs_tolerance=float(ms.get("min_abs_tolerance", 0.35)),
+        magic_max_area_ha=float(ms.get("max_magic_area_ha", 2500.0)),
+        magic_min_pixels=int(ms.get("min_magic_pixels", 3)),
     )
 
     if cfg.default_inward_buffer_m < 0.0:
@@ -196,6 +224,8 @@ def load_config(config_path: str | Path | None = None) -> WeakpointsConfig:
         raise ValueError("low_quarter_fraction must be in (0.0, 1.0].")
     if cfg.clip_t_fraction_min > cfg.clip_t_fraction_max:
         raise ValueError("clip_t_fraction_min must be <= clip_t_fraction_max.")
+    if not (0.0 < cfg.establishment_end_fraction < cfg.development_end_fraction < cfg.peak_end_fraction < 1.0):
+        raise ValueError("Growth stage end fractions must satisfy 0 < establishment < development < peak < 1.")
 
     return cfg
 
@@ -1646,21 +1676,51 @@ def analyze_pivot2_weakpoints(
     ordered_stacks: list[CachedRasterStack] = [stacks[v.strip().upper()] for v in variables]
 
     t_fraction_dekad_series: list[dict[str, Any]] = []
-    if include_t_fraction and "L3-T-D" in stacks and "L3-AETI-D" in stacks:
-        tf_stack = build_transpiration_fraction_stack(stacks["L3-T-D"], stacks["L3-AETI-D"], config=cfg)
+    # Match any level's T and AETI dekadal stacks (e.g. L3-T-D & L3-AETI-D, L2-T-D & L2-AETI-D, L1-T-D & L1-AETI-D)
+    t_code_found = next((k for k in stacks if k.endswith("-T-D")), None)
+    aeti_code_found = next((k for k in stacks if k.endswith("-AETI-D")), None)
+
+    if include_t_fraction and t_code_found and aeti_code_found:
+        tf_stack = build_transpiration_fraction_stack(
+            stacks[t_code_found], stacks[aeti_code_found], config=cfg
+        )
         ordered_stacks.append(tf_stack)
 
-        buf_tf = compute_inward_buffer_mask(
-            geom_wgs84,
-            transform=tf_stack.transform,
-            out_shape=tf_stack.data.shape[1:],
-            raster_crs=tf_stack.crs,
-            inward_buffer_m=buf_m,
-            geometry_crs="EPSG:4326",
-            config=cfg,
-        )
-        t_stk = stacks["L3-T-D"]
-        a_stk = stacks["L3-AETI-D"]
+        try:
+            buf_tf = compute_inward_buffer_mask(
+                geom_wgs84,
+                transform=tf_stack.transform,
+                out_shape=tf_stack.data.shape[1:],
+                raster_crs=tf_stack.crs,
+                inward_buffer_m=buf_m,
+                geometry_crs="EPSG:4326",
+                config=cfg,
+            )
+            if buf_tf["buffered_pixel_count"] < cfg.min_valid_pixels:
+                buf_tf = compute_inward_buffer_mask(
+                    geom_wgs84,
+                    transform=tf_stack.transform,
+                    out_shape=tf_stack.data.shape[1:],
+                    raster_crs=tf_stack.crs,
+                    inward_buffer_m=0.0,
+                    geometry_crs="EPSG:4326",
+                    all_touched=True,
+                    config=cfg,
+                )
+        except ValueError:
+            buf_tf = compute_inward_buffer_mask(
+                geom_wgs84,
+                transform=tf_stack.transform,
+                out_shape=tf_stack.data.shape[1:],
+                raster_crs=tf_stack.crs,
+                inward_buffer_m=0.0,
+                geometry_crs="EPSG:4326",
+                all_touched=True,
+                config=cfg,
+            )
+
+        t_stk = stacks[t_code_found]
+        a_stk = stacks[aeti_code_found]
         a_by_date = {b["start_date"]: i for i, b in enumerate(a_stk.bands)}
         for t_i, b in enumerate(tf_stack.bands):
             a_i = a_by_date[b["start_date"]]
@@ -1685,15 +1745,42 @@ def analyze_pivot2_weakpoints(
     first_edge_info: dict[str, Any] | None = None
 
     for stk in ordered_stacks:
-        buf_info = compute_inward_buffer_mask(
-            geom_wgs84,
-            transform=stk.transform,
-            out_shape=stk.data.shape[1:],
-            raster_crs=stk.crs,
-            inward_buffer_m=buf_m,
-            geometry_crs="EPSG:4326",
-            config=cfg,
-        )
+        eff_buf_m = buf_m
+        try:
+            buf_info = compute_inward_buffer_mask(
+                geom_wgs84,
+                transform=stk.transform,
+                out_shape=stk.data.shape[1:],
+                raster_crs=stk.crs,
+                inward_buffer_m=eff_buf_m,
+                geometry_crs="EPSG:4326",
+                config=cfg,
+            )
+            if buf_info["buffered_pixel_count"] < cfg.min_valid_pixels and eff_buf_m > 0.0:
+                eff_buf_m = 0.0
+                buf_info = compute_inward_buffer_mask(
+                    geom_wgs84,
+                    transform=stk.transform,
+                    out_shape=stk.data.shape[1:],
+                    raster_crs=stk.crs,
+                    inward_buffer_m=0.0,
+                    geometry_crs="EPSG:4326",
+                    all_touched=True,
+                    config=cfg,
+                )
+        except ValueError:
+            eff_buf_m = 0.0
+            buf_info = compute_inward_buffer_mask(
+                geom_wgs84,
+                transform=stk.transform,
+                out_shape=stk.data.shape[1:],
+                raster_crs=stk.crs,
+                inward_buffer_m=0.0,
+                geometry_crs="EPSG:4326",
+                all_touched=True,
+                config=cfg,
+            )
+
         if first_edge_info is None:
             first_edge_info = {
                 "inward_buffer_m": buf_info["inward_buffer_m"],
@@ -1710,7 +1797,7 @@ def analyze_pivot2_weakpoints(
             stk,
             polygon_path=None,
             geometry=geom_wgs84,
-            inward_buffer_m=buf_m,
+            inward_buffer_m=eff_buf_m,
             config=cfg,
         )
 
@@ -1728,8 +1815,23 @@ def analyze_pivot2_weakpoints(
             )
             uniformity_series.append(u_res)
 
+        is_tf = stk.variable == "T_fraction"
+        src_vars = (
+            [t_code_found, aeti_code_found]
+            if (is_tf and t_code_found and aeti_code_found)
+            else [stk.variable]
+        )
+        ind_formula = (
+            f"clip({t_code_found} / {aeti_code_found}, {cfg.clip_t_fraction_min}, {cfg.clip_t_fraction_max}) "
+            f"where {aeti_code_found} >= {cfg.min_aeti_for_t_fraction_mm_day} mm/day"
+            if (is_tf and t_code_found and aeti_code_found)
+            else f"{stk.variable} (raw_pixel * scale_factor + offset)"
+        )
         indicators_report[stk.variable] = {
             "indicator": stk.variable,
+            "is_derived": is_tf,
+            "source_variables": src_vars,
+            "formula": ind_formula,
             "unit": stk.unit,
             "l3_region_used": stk.l3_region_used,
             "download_date": stk.download_date,
@@ -1745,10 +1847,25 @@ def analyze_pivot2_weakpoints(
         }
 
     return {
+        "is_derived": True,
+        "data_source": "Derived spatial diagnostics computed strictly from raw FAO WaPOR v3 GeoTIFFs",
+        "source_variables": [v.strip().upper() for v in variables],
+        "formulas": {
+            "z_score": "(pixel_value - interior_mean) / interior_std",
+            "cu_pct": "100 * (1 - mean(|pixel_value - mean|) / mean)",
+            "du_lq_pct": "100 * (mean_of_lowest_25pct_pixels / mean)",
+            "cv_pct": "100 * (std / mean)",
+            "T_fraction": (
+                f"clip({t_code_found} / {aeti_code_found}, {cfg.clip_t_fraction_min}, {cfg.clip_t_fraction_max}) "
+                f"where {aeti_code_found} >= {cfg.min_aeti_for_t_fraction_mm_day} mm/day"
+                if (t_code_found and aeti_code_found)
+                else "clip(T / AETI, 0.0, 1.0)"
+            ),
+        },
         "config_file": str(Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH),
         "thresholds": {
             "default_inward_buffer_m": cfg.default_inward_buffer_m,
-            "inward_buffer_m_applied": buf_m,
+            "inward_buffer_m_applied": first_edge_info["inward_buffer_m"] if first_edge_info else buf_m,
             "all_touched": cfg.all_touched,
             "weak_z_threshold": cfg.weak_z_threshold,
             "z_ddof": cfg.z_ddof,
@@ -1769,4 +1886,301 @@ def analyze_pivot2_weakpoints(
         "edge_exclusion": first_edge_info,
         "transpiration_fraction_summary": t_fraction_dekad_series,
         "indicators": indicators_report,
+    }
+
+
+def analyze_polygon_weakpoints(
+    *,
+    cache_dir: str | Path = DEFAULT_CACHE_DIR,
+    polygon_path: str | Path | None = None,
+    geometry: Polygon | MultiPolygon | None = None,
+    inward_buffer_m: float | None = None,
+    variables: Sequence[str] = ("L3-AETI-D", "L3-T-D", "L3-NPP-D"),
+    include_t_fraction: bool = True,
+    start: str | None = None,
+    end: str | None = None,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Polygon-agnostic weak-point, persistence, transpiration-fraction, and uniformity analysis."""
+    return analyze_pivot2_weakpoints(
+        cache_dir=cache_dir,
+        polygon_path=polygon_path,
+        geometry=geometry,
+        inward_buffer_m=inward_buffer_m,
+        variables=variables,
+        include_t_fraction=include_t_fraction,
+        start=start,
+        end=end,
+        config_path=config_path,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. Growth-Stage Analysis (Establishment, Development, Peak, Senescence)
+# ---------------------------------------------------------------------------
+
+
+def compute_growth_stage_analysis(
+    aeti_series: Sequence[dict[str, Any]],
+    t_series: Sequence[dict[str, Any]] | None = None,
+    *,
+    aeti_is_daily_rate: bool = True,
+    t_is_daily_rate: bool = True,
+    config: WeakpointsConfig | None = None,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Split a cropping season into 4 phenological growth phases and compute per-phase AETI, T, and T/AETI.
+
+    Phases (configured in `weakpoints_config.toml` under `[growth_stages]`):
+      1. `establishment`: [0.00, establishment_end_fraction) of cumulative season days
+      2. `development`  : [establishment_end_fraction, development_end_fraction)
+      3. `peak`         : [development_end_fraction, peak_end_fraction)
+      4. `senescence`   : [peak_end_fraction, 1.00]
+
+    Never invents data:
+      - If a phase has 0 matching timesteps, its values are reported as `None` with a warning.
+      - If `t_series` is not provided, `T` and `T/AETI` are reported as `None` with a clear warning.
+      - If the window has fewer than `min_dekads_for_growth_stages` timesteps or fewer than
+        `min_season_days_for_growth_stages` calendar days, a top-level warning is returned.
+    """
+    cfg = config if config is not None else load_config(config_path)
+    ordered_aeti = sorted(
+        [r for r in aeti_series if r.get("start_date") is not None],
+        key=lambda r: str(r["start_date"]),
+    )
+    if not ordered_aeti:
+        raise ValueError("aeti_series must contain at least one timestep record with 'start_date'.")
+
+    t_by_date: dict[str, dict[str, Any]] = {}
+    if t_series is not None:
+        for tr in t_series:
+            if tr.get("start_date") is not None:
+                t_by_date[str(tr["start_date"])] = tr
+
+    total_days = sum(max(1, int(r.get("number_of_days") or 10)) for r in ordered_aeti)
+    n_steps = len(ordered_aeti)
+
+    warnings: list[str] = []
+    if n_steps < cfg.min_dekads_for_growth_stages or total_days < cfg.min_season_days_for_growth_stages:
+        warnings.append(
+            f"Selected window contains only {n_steps} timestep(s) ({total_days} days), which is shorter than "
+            f"the recommended minimum season length ({cfg.min_dekads_for_growth_stages} timesteps / "
+            f"{cfg.min_season_days_for_growth_stages} days in weakpoints_config.toml). "
+            "Some growth phases may contain 0 or 1 timestep."
+        )
+    if t_series is None:
+        warnings.append(
+            "Transpiration (T) series was not provided; per-phase T and T/AETI cannot be computed."
+        )
+
+    phase_specs = [
+        (
+            "establishment",
+            "1. Establishment (Initial)",
+            0.0,
+            cfg.establishment_end_fraction,
+            f"T/AETI <= {cfg.establishment_expected_max_t_frac:.2f} (soil evaporation dominant)",
+        ),
+        (
+            "development",
+            "2. Crop Development",
+            cfg.establishment_end_fraction,
+            cfg.development_end_fraction,
+            f"T/AETI >= {cfg.development_expected_min_t_frac:.2f} (canopy expansion)",
+        ),
+        (
+            "peak",
+            "3. Peak Canopy (Mid-Season)",
+            cfg.development_end_fraction,
+            cfg.peak_end_fraction,
+            f"T/AETI >= {cfg.peak_expected_min_t_frac:.2f} (full canopy transpiration)",
+        ),
+        (
+            "senescence",
+            "4. Senescence (Late-Season)",
+            cfg.peak_end_fraction,
+            1.000001,
+            f"T/AETI <= {cfg.senescence_expected_max_t_frac:.2f} (maturation & harvest drying)",
+        ),
+    ]
+
+    # Assign each timestep to a growth phase by its midpoint cumulative day fraction
+    phase_buckets: dict[str, list[dict[str, Any]]] = {p[0]: [] for p in phase_specs}
+    cum_days = 0
+    timestep_assignments: list[dict[str, Any]] = []
+
+    for row in ordered_aeti:
+        s_date = str(row["start_date"])
+        e_date = str(row.get("end_date") or s_date)
+        days = max(1, int(row.get("number_of_days") or 10))
+        mid_frac = (cum_days + 0.5 * days) / float(max(1, total_days))
+        cum_days += days
+
+        assigned_phase = "senescence"
+        for p_id, _, f_lo, f_hi, _ in phase_specs:
+            if f_lo <= mid_frac < f_hi:
+                assigned_phase = p_id
+                break
+
+        a_val = row.get("value")
+        a_val_f = float(a_val) if (a_val is not None and np.isfinite(float(a_val))) else None
+        if a_val_f is not None:
+            a_rate = a_val_f if aeti_is_daily_rate else (a_val_f / float(days))
+            a_tot = (a_val_f * float(days)) if aeti_is_daily_rate else a_val_f
+        else:
+            a_rate = a_tot = None
+
+        t_row = t_by_date.get(s_date)
+        t_val = t_row.get("value") if t_row is not None else None
+        t_val_f = float(t_val) if (t_val is not None and np.isfinite(float(t_val))) else None
+        if t_val_f is not None:
+            t_rate = t_val_f if t_is_daily_rate else (t_val_f / float(days))
+            t_tot = (t_val_f * float(days)) if t_is_daily_rate else t_val_f
+        else:
+            t_rate = t_tot = None
+
+        if a_rate is not None and t_rate is not None and a_rate >= cfg.min_aeti_for_t_fraction_mm_day:
+            step_tf = float(np.clip(t_rate / a_rate, cfg.clip_t_fraction_min, cfg.clip_t_fraction_max))
+        else:
+            step_tf = None
+
+        rec = {
+            "start_date": s_date,
+            "end_date": e_date,
+            "number_of_days": days,
+            "season_midpoint_fraction": round(mid_frac, 4),
+            "phase_id": assigned_phase,
+            "aeti_rate_mm_day": round(a_rate, 4) if a_rate is not None else None,
+            "aeti_total_mm": round(a_tot, 4) if a_tot is not None else None,
+            "t_rate_mm_day": round(t_rate, 4) if t_rate is not None else None,
+            "t_total_mm": round(t_tot, 4) if t_tot is not None else None,
+            "t_over_aeti": round(step_tf, 4) if step_tf is not None else None,
+        }
+        phase_buckets[assigned_phase].append(rec)
+        timestep_assignments.append(rec)
+
+    phases_out: list[dict[str, Any]] = []
+    for p_id, p_label, f_lo, f_hi, bench_note in phase_specs:
+        items = phase_buckets[p_id]
+        if not items:
+            warnings.append(f"Growth phase '{p_id}' has 0 timesteps in the selected date window.")
+            phases_out.append(
+                {
+                    "phase_id": p_id,
+                    "phase_label": p_label,
+                    "season_fraction_range": [round(f_lo, 2), round(min(1.0, f_hi), 2)],
+                    "start_date": None,
+                    "end_date": None,
+                    "timestep_count": 0,
+                    "total_days": 0,
+                    "aeti_mean_rate_mm_day": None,
+                    "aeti_total_mm": None,
+                    "t_mean_rate_mm_day": None,
+                    "t_total_mm": None,
+                    "e_plus_i_total_mm": None,
+                    "t_over_aeti_fraction": None,
+                    "t_over_aeti_pct": None,
+                    "expected_benchmark": bench_note,
+                    "warning": "No timesteps fell within this growth stage fraction.",
+                }
+            )
+            continue
+
+        p_days = sum(it["number_of_days"] for it in items)
+        valid_a = [it for it in items if it["aeti_total_mm"] is not None]
+        valid_t = [it for it in items if it["t_total_mm"] is not None]
+
+        if valid_a:
+            a_days = sum(it["number_of_days"] for it in valid_a)
+            a_tot_sum = sum(float(it["aeti_total_mm"]) for it in valid_a)
+            a_mean_rate = a_tot_sum / float(max(1, a_days))
+        else:
+            a_tot_sum = a_mean_rate = None
+
+        if valid_t:
+            t_days = sum(it["number_of_days"] for it in valid_t)
+            t_tot_sum = sum(float(it["t_total_mm"]) for it in valid_t)
+            t_mean_rate = t_tot_sum / float(max(1, t_days))
+        else:
+            t_tot_sum = t_mean_rate = None
+
+        if (
+            a_tot_sum is not None
+            and t_tot_sum is not None
+            and a_mean_rate is not None
+            and a_mean_rate >= cfg.min_aeti_for_t_fraction_mm_day
+            and a_tot_sum > 0.0
+        ):
+            tf_ratio = float(np.clip(t_tot_sum / a_tot_sum, cfg.clip_t_fraction_min, cfg.clip_t_fraction_max))
+            tf_pct = round(tf_ratio * 100.0, 2)
+            e_plus_i = round(max(0.0, a_tot_sum - t_tot_sum), 4)
+        else:
+            tf_ratio = tf_pct = e_plus_i = None
+
+        phases_out.append(
+            {
+                "phase_id": p_id,
+                "phase_label": p_label,
+                "season_fraction_range": [round(f_lo, 2), round(min(1.0, f_hi), 2)],
+                "start_date": items[0]["start_date"],
+                "end_date": items[-1]["end_date"],
+                "timestep_count": len(items),
+                "total_days": int(p_days),
+                "aeti_mean_rate_mm_day": round(a_mean_rate, 4) if a_mean_rate is not None else None,
+                "aeti_total_mm": round(a_tot_sum, 4) if a_tot_sum is not None else None,
+                "t_mean_rate_mm_day": round(t_mean_rate, 4) if t_mean_rate is not None else None,
+                "t_total_mm": round(t_tot_sum, 4) if t_tot_sum is not None else None,
+                "e_plus_i_total_mm": e_plus_i,
+                "t_over_aeti_fraction": round(tf_ratio, 4) if tf_ratio is not None else None,
+                "t_over_aeti_pct": tf_pct,
+                "expected_benchmark": bench_note,
+                "warning": None,
+            }
+        )
+
+    # Whole-season totals
+    season_aeti_mm = sum(p["aeti_total_mm"] for p in phases_out if p["aeti_total_mm"] is not None)
+    has_any_t = any(p["t_total_mm"] is not None for p in phases_out)
+    season_t_mm = sum(p["t_total_mm"] for p in phases_out if p["t_total_mm"] is not None) if has_any_t else None
+    if season_t_mm is not None and season_aeti_mm > 0:
+        season_tf = float(np.clip(season_t_mm / season_aeti_mm, cfg.clip_t_fraction_min, cfg.clip_t_fraction_max))
+    else:
+        season_tf = None
+
+    return {
+        "is_derived": True,
+        "data_source": "Derived 4-phase crop growth-stage aggregates computed strictly from raw FAO WaPOR v3 dekadal series",
+        "formulas": {
+            "phase_aeti_total_mm": "sum(raw_AETI_rate_mm_day * number_of_days)",
+            "phase_t_total_mm": "sum(raw_T_rate_mm_day * number_of_days)",
+            "phase_e_plus_i_total_mm": "max(0, phase_aeti_total_mm - phase_t_total_mm)",
+            "phase_t_over_aeti_pct": "100 * clip(phase_t_total_mm / phase_aeti_total_mm, 0.0, 1.0)",
+            "phase_assignment": (
+                f"midpoint_day / total_season_days mapped to "
+                f"[0..{cfg.establishment_end_fraction}, {cfg.establishment_end_fraction}..{cfg.development_end_fraction}, "
+                f"{cfg.development_end_fraction}..{cfg.peak_end_fraction}, {cfg.peak_end_fraction}..1.00]"
+            ),
+        },
+        "period_start": ordered_aeti[0]["start_date"],
+        "period_end": ordered_aeti[-1].get("end_date") or ordered_aeti[-1]["start_date"],
+        "total_timesteps": n_steps,
+        "total_days": total_days,
+        "thresholds_used": {
+            "establishment_end_fraction": cfg.establishment_end_fraction,
+            "development_end_fraction": cfg.development_end_fraction,
+            "peak_end_fraction": cfg.peak_end_fraction,
+            "min_aeti_for_t_fraction_mm_day": cfg.min_aeti_for_t_fraction_mm_day,
+            "min_dekads_for_growth_stages": cfg.min_dekads_for_growth_stages,
+            "min_season_days_for_growth_stages": cfg.min_season_days_for_growth_stages,
+        },
+        "season_totals": {
+            "aeti_total_mm": round(season_aeti_mm, 4),
+            "t_total_mm": round(season_t_mm, 4) if season_t_mm is not None else None,
+            "e_plus_i_total_mm": round(max(0.0, season_aeti_mm - season_t_mm), 4) if season_t_mm is not None else None,
+            "seasonal_t_over_aeti_fraction": round(season_tf, 4) if season_tf is not None else None,
+            "seasonal_t_over_aeti_pct": round(season_tf * 100.0, 2) if season_tf is not None else None,
+        },
+        "phases": phases_out,
+        "timesteps": timestep_assignments,
+        "warnings": warnings,
     }

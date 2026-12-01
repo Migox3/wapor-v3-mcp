@@ -1,17 +1,25 @@
-"""Model Context Protocol (MCP) server for FAO WaPOR v3 spatial statistics.
+"""Model Context Protocol (MCP) server for FAO WaPOR v3 spatial statistics and agro-hydrological analytics.
 
-Exposes 6 core MCP tools backed by ``WaPORClient`` (``wapor_client.py``):
-  1. ``list_variables``   — Discover verified WaPOR v3 variable codes, units, scales, and levels.
-  2. ``list_l3_regions``  — Discover the 37 Level-3 (20 m) irrigated regions and resolve overlaps.
-  3. ``get_dataset_info`` — Inspect live FAO GISMGR 2.0 resolution, CRS, scale/nodata, and latest date.
-  4. ``get_timeseries``   — Compute scaled, nodata-masked per-timestep spatial statistics over an area.
-  5. ``get_area_summary`` — Compute scaled, nodata-masked period summary & cumulative total over an area.
-  6. ``manage_cache``     — Inspect or clear local ``cache/`` GeoTIFF subsets and download dates.
+Exposes 13 MCP tools backed by ``WaPORClient`` (``wapor_client.py``) and ``wapor_core``:
+  1. ``list_variables``           — Discover verified raw WaPOR v3 variable codes, units, scales, and levels.
+  2. ``list_l3_regions``          — Discover the 37 Level-3 (20 m) irrigated regions and resolve overlaps.
+  3. ``get_dataset_info``         — Inspect live FAO GISMGR 2.0 resolution, CRS, scale/nodata, and latest date.
+  4. ``get_timeseries``           — Compute scaled, nodata-masked per-timestep spatial statistics from raw WaPOR v3.
+  5. ``get_area_summary``         — Compute scaled, nodata-masked period summary & cumulative total from raw WaPOR v3.
+  6. ``manage_cache``             — Inspect or clear local ``cache/`` GeoTIFF subsets and download dates.
+  7. ``recommend_wapor_setup``    — Live WaPOR v2/v3 version and spatial level recommendation for any polygon.
+  8. ``compute_derived_indicator``— Derived agro-hydrological ratios/balances computed strictly from raw WaPOR v3.
+  9. ``analyze_spatial_weakpoints``— Derived inward-buffered spatial z-scores, uniformity, and persistent weak zones.
+ 10. ``analyze_growth_stages``    — Derived 4-phase seasonal crop growth-stage aggregates from raw AETI & T.
+ 11. ``get_nearby_validation``    — Geodesic lookup of nearest published FAO WaPOR validation records.
+ 12. ``list_references``          — Official FAO reference manifest (``references/manifest.csv``).
+ 13. ``search_references``        — Keyword search across official FAO-56 and WaPOR documentation.
 
-SDK note:
-  In the official Python ``mcp`` SDK v2.x (``mcp 2.3.0`` installed in ``wapor2``), ``FastMCP`` was
-  renamed to ``MCPServer`` (``from mcp.server.mcpserver import MCPServer``; see
-  https://py.sdk.modelcontextprotocol.io/v2/migration/#fastmcp-renamed-to-mcpserver).
+Raw-data policy:
+  Every number returned traces to verified raw FAO WaPOR v3 catalog variable codes pulled directly
+  from the FAO WaPOR API (GISMGR 2.0) with official GDAL/catalog scale factors and nodata masking only.
+  No post-processed or bias-corrected series are used anywhere. Any derived indicator is computed strictly
+  from raw WaPOR v3 values and explicitly labeled ``is_derived: true`` with ``source_variables`` and ``formula``.
 """
 
 from __future__ import annotations
@@ -27,9 +35,19 @@ import threading
 import time
 from typing import Any, Callable
 
-# Import wapor_client first so Conda GDAL/PROJ environment variables are set on Windows
+# Import wapor_client / wapor_core first so Conda GDAL/PROJ environment variables are set on Windows
 # before GDAL/rasterio initialize.
 from wapor_client import WaPORClient, WaPORError
+from wapor_core import (
+    run_derived_indicators_analysis as _run_derived_indicators_analysis,
+    run_growth_stage_analysis as _run_growth_stage_analysis,
+    run_spatial_weakpoints_analysis as _run_spatial_weakpoints_analysis,
+)
+from validation_module import (
+    get_nearby_validation as _get_nearby_validation,
+    list_references as _list_references,
+    search_references as _search_references,
+)
 
 # Keep stdout strictly clean for MCP stdio JSON-RPC frames; route logs to stderr at WARNING.
 logging.basicConfig(
@@ -157,27 +175,29 @@ def _execute_tool(
 
 
 SERVER_INSTRUCTIONS = (
-    "Provides verified spatial statistics (time series and area summaries) from FAO WaPOR v3 "
-    "(Water Productivity through Open access of Remotely sensed derived data, 2018-01-01 to present). "
+    "Provides verified spatial statistics (time series, area summaries, and derived agro-hydrological "
+    "indicators) computed strictly from raw FAO WaPOR v3 catalog rasters pulled directly from the FAO WaPOR "
+    "API (GISMGR 2.0, 2018-01-01 to present). No post-processed or bias-corrected series are used anywhere. "
     "Variable codes follow '<LEVEL>-<VARIABLE>-<FREQUENCY>' where LEVEL is L1 (~300 m Global), "
     "L2 (~100 m Africa & Near East), or L3 (20 m across 37 irrigated areas), and FREQUENCY is "
     "E (daily), D (dekadal ~10-day), M (monthly), or A (annual). "
     "IMPORTANT: Dekadal ('-D') water and carbon flux variables (AETI, E, T, I, PCP, RET, NPP) "
     "have native units of daily rates (mm/day or gC/m²/day) averaged over the 8–11 day dekad, "
-    "NOT accumulated dekad totals. Every returned result includes the variable code, exact unit, "
-    "date range, L3 region used (when applicable), and UTC download_date."
+    "NOT accumulated dekad totals. Every returned result includes source_variables, exact unit, "
+    "date range, L3 region used (when applicable), UTC download_date, and explicit is_derived + formula "
+    "fields whenever a value is derived from raw WaPOR v3 data."
 )
 
 mcp = MCPServer(
     name="wapor-v3",
     title="FAO WaPOR v3 Spatial Statistics Server",
     description=(
-        "Retrieve FAO WaPOR v3 remote-sensing water & biomass datasets and compute "
-        "verified, nodata-masked, scaled time series and area statistics."
+        "Retrieve raw FAO WaPOR v3 remote-sensing water & biomass datasets directly from FAO GISMGR 2.0 "
+        "and compute verified, nodata-masked, scaled time series, area statistics, and clearly labeled derived indicators."
     ),
     instructions=SERVER_INSTRUCTIONS,
     website_url="https://data.apps.fao.org/wapor/",
-    version="0.1.0",
+    version="1.1.0",
     log_level="WARNING",
 )
 
@@ -300,8 +320,10 @@ def get_timeseries(
     stat: str = "mean",
     l3_region: str | None = None,
     convert_dekad_to_total: bool = False,
+    include_validation: bool = True,
 ) -> dict[str, Any]:
     """Compute a spatial statistic time series from WaPOR v3 over a user-defined region and date range.
+    Always show the returned validation_context (including its WaPOR version label and caveats) to the user alongside the data results.
 
     WHEN TO USE:
       Use this tool when you want a step-by-step time series ('[{date, start_date, end_date, number_of_days,
@@ -337,6 +359,8 @@ def get_timeseries(
             and reported in 'region.l3_region_used'.
         convert_dekad_to_total: If True (valid only for '-D' daily-rate variables), converts each dekad value
             from daily rate ('mm/day' or 'gC/m²/day') to dekad total ('mm/dekad' or 'gC/m²/dekad').
+        include_validation: If True (default), includes a compact 'validation_context' summary with the
+            nearest published FAO validation record and a pointer to get_nearby_validation().
     """
     return _execute_tool(
         "get_timeseries",
@@ -348,6 +372,7 @@ def get_timeseries(
             "stat": stat,
             "l3_region": l3_region,
             "convert_dekad_to_total": convert_dekad_to_total,
+            "include_validation": include_validation,
         },
         lambda: get_client().get_timeseries(
             region=region,
@@ -357,6 +382,7 @@ def get_timeseries(
             stat=stat,
             l3_region=l3_region,
             convert_dekad_to_total=convert_dekad_to_total,
+            include_validation=include_validation,
         ),
     )
 
@@ -368,8 +394,10 @@ def get_area_summary(
     start: str,
     end: str,
     l3_region: str | None = None,
+    include_validation: bool = True,
 ) -> dict[str, Any]:
     """Compute overall spatial-temporal summary statistics (mean, min, max, std, valid_pixel_count, and cumulative total) for a WaPOR v3 variable over an area and period.
+    Always show the returned validation_context (including its WaPOR version label and caveats) to the user alongside the data results.
 
     WHEN TO USE:
       Use this tool when you want aggregate statistics over an entire window (for example, seasonal mean
@@ -398,6 +426,8 @@ def get_area_summary(
         end: End date in 'YYYY-MM-DD' format (must be >= start; inclusive overlap).
         l3_region: Optional 3-letter Level-3 region code (e.g. 'AWA') for 'L3-*' variables when multiple
             L3 regions overlap the study area.
+        include_validation: If True (default), includes a compact 'validation_context' summary with the
+            nearest published FAO validation record and a pointer to get_nearby_validation().
     """
     return _execute_tool(
         "get_area_summary",
@@ -407,10 +437,93 @@ def get_area_summary(
             "start": start,
             "end": end,
             "l3_region": l3_region,
+            "include_validation": include_validation,
         },
         lambda: get_client().get_area_summary(
             region=region,
             variable=variable,
+            start=start,
+            end=end,
+            l3_region=l3_region,
+            include_validation=include_validation,
+        ),
+    )
+
+
+@mcp.tool(structured_output=False)
+def manage_cache(action: str = "status", confirm: bool = False) -> dict[str, Any]:
+    """Inspect or clear locally cached WaPOR v3 GeoTIFF downloads in the 'cache/' folder.
+
+    WHEN TO USE:
+      Use 'status' or 'list' to inspect cached raster subsets, disk usage (MB), and original UTC
+      'download_date' timestamps (important because FAO periodically reprocesses L3 datasets such as
+      March 2025 NPP/biomass updates). Use 'clear' (with confirm=True) only when you want to delete
+      cached GeoTIFFs and force fresh downloads from FAO GISMGR 2.0.
+
+    Args:
+        action: One of:
+            - 'status' (default): Return total file count, size in MB, and up to 10 recent entries.
+            - 'list': Return metadata and download_date for all cached entries.
+            - 'clear': Delete cached '.tif' and '.meta.json' files (requires confirm=True).
+        confirm: Must be set to True when action='clear' to confirm deletion of cached GeoTIFFs.
+    """
+    return _execute_tool(
+        "manage_cache",
+        {"action": action, "confirm": confirm},
+        lambda: get_client().manage_cache(action=action, confirm=confirm),
+    )
+
+
+@mcp.tool(structured_output=False)
+def recommend_wapor_setup(
+    region: list[float] | str | dict[str, Any],
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, Any]:
+    """Detect live WaPOR versions (v2, v3) and spatial levels (L1, L2, L3) covering a study area and period, and recommend the best setup.
+
+    Returns study-area size (km², ha), centroid, location/scheme context, live WaPOR v2 & v3 catalog coverage,
+    recommended version & resolution with rationale, known limits, and the list of directly available WaPOR variables.
+    """
+    return _execute_tool(
+        "recommend_wapor_setup",
+        {"region": region, "start": start, "end": end},
+        lambda: get_client().recommend_for_area(region=region, start=start, end=end),
+    )
+
+
+@mcp.tool(structured_output=False)
+def compute_derived_indicator(
+    region: list[float] | str | dict[str, Any],
+    indicator_id: str,
+    start: str,
+    end: str,
+    level: str = "L3",
+    frequency: str = "D",
+    l3_region: str | None = None,
+) -> dict[str, Any]:
+    """Compute a DERIVED agro-hydrological fraction or relation strictly from raw WaPOR v3 variables (T_OVER_AETI, E_OVER_AETI, AETI_OVER_RET, WATER_DEFICIT_INDEX, BIOMASS_WP, NET_BIOMASS_WP, WATER_BALANCE_AETI_MINUS_PCP) for any polygon.
+
+    Every output is explicitly labeled is_derived=True with source_variables (exact raw WaPOR v3 codes),
+    plain-language definition, visible formula, units, how to read the result, limits, summary statistics, and per-timestep values.
+    """
+    return _execute_tool(
+        "compute_derived_indicator",
+        {
+            "region": region,
+            "indicator_id": indicator_id,
+            "start": start,
+            "end": end,
+            "level": level,
+            "frequency": frequency,
+            "l3_region": l3_region,
+        },
+        lambda: _run_derived_indicators_analysis(
+            get_client(),
+            region=region,
+            indicator_id=indicator_id,
+            level=level,
+            frequency=frequency,
             start=start,
             end=end,
             l3_region=l3_region,
@@ -419,25 +532,124 @@ def get_area_summary(
 
 
 @mcp.tool(structured_output=False)
-def manage_cache(action: str = "status") -> dict[str, Any]:
-    """Inspect or clear locally cached WaPOR v3 GeoTIFF downloads in the 'cache/' folder.
+def analyze_spatial_weakpoints(
+    region: list[float] | str | dict[str, Any],
+    variable: str,
+    start: str,
+    end: str,
+    l3_region: str | None = None,
+    inward_buffer_m: float | None = None,
+    include_t_fraction: bool = True,
+) -> dict[str, Any]:
+    """Run DERIVED inward-buffered spatial z-scores, connected weak-point zones, temporal persistence, and field uniformity (CU, DU_lq, CV) strictly from raw WaPOR v3 GeoTIFFs for ANY polygon.
 
-    WHEN TO USE:
-      Use 'status' or 'list' to inspect cached raster subsets, disk usage (MB), and original UTC
-      'download_date' timestamps (important because FAO periodically reprocesses L3 datasets such as
-      March 2025 NPP/biomass updates). Use 'clear' only when you want to delete cached GeoTIFFs and
-      force fresh downloads from FAO GISMGR 2.0.
-
-    Args:
-        action: One of:
-            - 'status' (default): Return total file count, size in MB, and up to 10 recent entries.
-            - 'list': Return metadata and download_date for all cached entries.
-            - 'clear': Delete cached '.tif' and '.meta.json' files (keeps L3 region catalog cache).
+    Returns is_derived=True, source_variables (exact raw WaPOR v3 codes), and explicit formulas for all spatial diagnostics.
     """
     return _execute_tool(
-        "manage_cache",
-        {"action": action},
-        lambda: get_client().manage_cache(action=action),
+        "analyze_spatial_weakpoints",
+        {
+            "region": region,
+            "variable": variable,
+            "start": start,
+            "end": end,
+            "l3_region": l3_region,
+            "inward_buffer_m": inward_buffer_m,
+            "include_t_fraction": include_t_fraction,
+        },
+        lambda: _run_spatial_weakpoints_analysis(
+            get_client(),
+            region=region,
+            variable=variable,
+            start=start,
+            end=end,
+            l3_region=l3_region,
+            inward_buffer_m=inward_buffer_m,
+            include_t_fraction=include_t_fraction,
+        ),
+    )
+
+
+@mcp.tool(structured_output=False)
+def analyze_growth_stages(
+    region: list[float] | str | dict[str, Any],
+    start: str,
+    end: str,
+    level: str = "L3",
+    l3_region: str | None = None,
+) -> dict[str, Any]:
+    """Compute DERIVED 4-phase crop growth-stage aggregates (establishment, development, peak, senescence) strictly from raw WaPOR v3 dekadal AETI and T series.
+
+    Returns is_derived=True, source_variables (exact raw WaPOR v3 codes), visible formulas for all phase totals and T/AETI fractions, and documented thresholds from weakpoints_config.toml.
+    """
+    return _execute_tool(
+        "analyze_growth_stages",
+        {
+            "region": region,
+            "start": start,
+            "end": end,
+            "level": level,
+            "l3_region": l3_region,
+        },
+        lambda: _run_growth_stage_analysis(
+            get_client(),
+            region=region,
+            level=level,
+            start=start,
+            end=end,
+            l3_region=l3_region,
+        ),
+    )
+
+
+@mcp.tool(structured_output=False)
+def get_nearby_validation(
+    region: list[float] | str | dict[str, Any],
+    variable: str,
+    max_distance_km: float = 500.0,
+    top_k: int = 3,
+) -> dict[str, Any]:
+    """Find the nearest published FAO WaPOR validation records (from QA_V1 and QA_V2) for a study region and variable.
+
+    Computes exact WGS84 geodesic distances in kilometers via pyproj.Geod and checks spatial intersection against official
+    FAO area extents. Returns reported validation metrics, WaPOR version labels, caveats, and version/variable flags.
+    """
+    return _execute_tool(
+        "get_nearby_validation",
+        {
+            "region": region,
+            "variable": variable,
+            "max_distance_km": max_distance_km,
+            "top_k": top_k,
+        },
+        lambda: _get_nearby_validation(
+            region=region,
+            variable=variable,
+            max_distance_km=max_distance_km,
+            top_k=top_k,
+        ),
+    )
+
+
+@mcp.tool(structured_output=False)
+def list_references() -> dict[str, Any]:
+    """Return the official FAO reference manifest (titles, WaPOR versions covered, URLs, access dates, SHA-256 hashes, and licences) from references/manifest.csv."""
+    return _execute_tool(
+        "list_references",
+        {},
+        _list_references,
+    )
+
+
+@mcp.tool(structured_output=False)
+def search_references(
+    query: str,
+    top_k: int = 4,
+) -> dict[str, Any]:
+    """Keyword search over hand-checked FAO-56 / WaPOR parameter tables (references/tables/*.csv) and extracted text of FAO56, METH_V2, and METH_V3, returning verbatim excerpts with document, page, and URL."""
+    return _execute_tool(
+        "search_references",
+        {"query": query, "top_k": top_k},
+        lambda: _search_references(query=query, top_k=top_k),
     )
 
 
@@ -472,7 +684,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="/mcp",
         help="HTTP endpoint path when --transport=streamable-http (default: /mcp).",
     )
+    parser.add_argument(
+        "--api-token",
+        default=None,
+        help="Bearer API token (required when --host is not 127.0.0.1/localhost; or set WAPOR_API_TOKEN).",
+    )
     return parser
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower() in ("127.0.0.1", "localhost", "::1")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -480,6 +701,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.transport == "stdio":
         mcp.run(transport="stdio")
     else:
+        token = args.api_token or os.environ.get("WAPOR_API_TOKEN", "").strip()
+        if not _is_loopback_host(args.host) and not token:
+            raise SystemExit(
+                f"Security error: binding streamable-http to non-loopback host '{args.host}' requires "
+                "an authentication token. Pass --api-token <TOKEN> or set WAPOR_API_TOKEN."
+            )
+        if not _is_loopback_host(args.host):
+            get_client().allow_file_paths = False
         mcp.run(
             transport="streamable-http",
             host=args.host,
