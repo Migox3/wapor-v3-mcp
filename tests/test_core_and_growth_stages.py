@@ -32,9 +32,7 @@ from wapor_core import (  # noqa: E402
     generate_qgis_project_qgs,
     magic_select_connected_area,
 )
-import api as wapor_api  # noqa: E402
 
-from fastapi.testclient import TestClient  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 import rasterio  # noqa: E402
@@ -412,146 +410,6 @@ def test_polygon_agnostic_weakpoints_magic_selection_and_qgs(tmp_path: Path, mon
 # ---------------------------------------------------------------------------
 
 
-def test_fastapi_endpoints_jobs_sse_and_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify FastAPI REST endpoints, file-path rejection, background job step logs, SSE, and token guard."""
-    test_cache = tmp_path / "api_cache"
-    test_cache.mkdir(parents=True, exist_ok=True)
-    test_client_obj = WaPORClient(cache_dir=test_cache, allow_file_paths=False)
-    wapor_api.set_api_client(test_client_obj)
-    monkeypatch.delenv("WAPOR_API_TOKEN", raising=False)
-
-    api_client = TestClient(wapor_api.app)
-
-    # 1. Health & Catalog endpoints
-    r_health = api_client.get("/health")
-    assert r_health.status_code == 200
-    assert r_health.json()["status"] == "ok"
-    assert r_health.json()["allow_file_paths"] is False
-
-    r_vars = api_client.get("/variables", params={"level": "L3", "frequency": "D"})
-    assert r_vars.status_code == 200
-    assert r_vars.json()["count"] > 0
-
-    r_ind = api_client.get("/derived-indicators")
-    assert r_ind.status_code == 200
-    assert r_ind.json()["count"] == len(DERIVED_INDICATOR_SPECS)
-
-    # 2. Vector upload validation
-    valid_geojson = json.dumps(
-        {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "properties": {"name": "TestPlot"},
-                    "geometry": mapping(box(32.05, 30.60, 32.06, 30.61)),
-                }
-            ],
-        }
-    ).encode("utf-8")
-    r_up = api_client.post(
-        "/upload-vector",
-        files={"file": ("plot.geojson", io.BytesIO(valid_geojson), "application/geo+json")},
-    )
-    assert r_up.status_code == 200
-    assert r_up.json()["area_km2"] > 0
-
-    r_bad_up = api_client.post(
-        "/upload-vector",
-        files={"file": ("malicious.exe", io.BytesIO(b"binary"), "application/octet-stream")},
-    )
-    assert r_bad_up.status_code == 400
-    assert "Unsupported file type" in str(r_bad_up.json())
-
-    # 3. Client file path rejection on /timeseries
-    r_path_reject = api_client.post(
-        "/timeseries",
-        json={
-            "region": "D:/WaPOR/tests/Pivot_2_Satellite_Circle.geojson",
-            "variable": "L3-AETI-D",
-            "start": "2024-01-01",
-            "end": "2024-01-20",
-        },
-    )
-    assert r_path_reject.status_code == 400
-    assert "paths are not accepted" in str(r_path_reject.json()).lower()
-
-    # 4. Cache clear confirmation guard
-    r_clear_deny = api_client.post("/cache/clear", json={"confirm": False})
-    assert r_clear_deny.status_code == 400
-    assert "confirm=True" in str(r_clear_deny.json())
-
-    # 5. Mock get_timeseries for offline job & SSE verification
-    fake_ts = {
-        "variable": "L3-AETI-D",
-        "unit": "mm/day",
-        "n_timesteps": 4,
-        "region": {
-            "bbox_wgs84": [32.05, 30.60, 32.06, 30.61],
-            "area_km2": 1.0,
-            "area_ha": 100.0,
-            "l3_region_used": "ENO",
-        },
-        "data": [
-            {"start_date": "2024-01-01", "end_date": "2024-01-10", "number_of_days": 10, "value": 1.8, "valid_pixel_count": 100},
-            {"start_date": "2024-01-11", "end_date": "2024-01-20", "number_of_days": 10, "value": 3.2, "valid_pixel_count": 100},
-            {"start_date": "2024-01-21", "end_date": "2024-01-31", "number_of_days": 11, "value": 5.0, "valid_pixel_count": 100},
-            {"start_date": "2024-02-01", "end_date": "2024-02-10", "number_of_days": 10, "value": 2.4, "valid_pixel_count": 100},
-        ],
-    }
-    monkeypatch.setattr(test_client_obj, "get_timeseries", lambda **kwargs: fake_ts)
-
-    r_job = api_client.post(
-        "/jobs",
-        json={
-            "job_type": "growth_stages",
-            "params": {
-                "region": [32.05, 30.60, 32.06, 30.61],
-                "level": "L3",
-                "start": "2024-01-01",
-                "end": "2024-02-10",
-                "include_transpiration": True,
-            },
-        },
-    )
-    assert r_job.status_code in (200, 202)
-    job_id = r_job.json()["job_id"]
-
-    # Stream SSE events until job completes
-    r_sse = api_client.get(f"/jobs/{job_id}/events")
-    assert r_sse.status_code == 200
-    assert '"type": "step"' in r_sse.text
-    assert '"type": "done"' in r_sse.text
-
-    # Poll job status
-    r_status = api_client.get(f"/jobs/{job_id}")
-    assert r_status.status_code == 200
-    assert r_status.json()["status"] == "completed"
-    assert len(r_status.json()["steps"]) >= 2
-
-    # Retrieve result as JSON and as CSV
-    r_res_json = api_client.get(f"/jobs/{job_id}/result", params={"format": "json"})
-    assert r_res_json.status_code == 200
-    assert len(r_res_json.json()["phases"]) == 4
-
-    r_res_csv = api_client.get(f"/jobs/{job_id}/result", params={"format": "csv"})
-    assert r_res_csv.status_code == 200
-    assert "phase_id" in r_res_csv.text and "establishment" in r_res_csv.text
-
-    # 6. Token Authentication Middleware (WAPOR_API_TOKEN)
-    monkeypatch.setenv("WAPOR_API_TOKEN", "super-secret-wapor-token")
-    r_unauth = api_client.get("/variables")
-    assert r_unauth.status_code == 401
-
-    r_auth = api_client.get("/variables", headers={"Authorization": "Bearer super-secret-wapor-token"})
-    assert r_auth.status_code == 200
-
-
-# ---------------------------------------------------------------------------
-# 7. Raw WaPOR v3 Provenance, Derived Labeling & Zero Post-Processed Columns
-# ---------------------------------------------------------------------------
-
-
 def test_raw_wapor_only_policy_and_derived_formula_labeling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -643,7 +501,7 @@ def test_raw_wapor_only_policy_and_derived_formula_labeling(
         REPO_ROOT / "wapor_client.py",
         REPO_ROOT / "weakpoints.py",
         REPO_ROOT / "wapor_core" / "__init__.py",
-        REPO_ROOT / "api.py",
+        REPO_ROOT / "wapor_core" / "formula.py",
         REPO_ROOT / "docs" / "API_NOTES.md",
         REPO_ROOT / "docs" / "TOOL_SPEC.md",
         REPO_ROOT / "README.md",
@@ -655,4 +513,62 @@ def test_raw_wapor_only_policy_and_derived_formula_labeling(
             content = path.read_text(encoding="utf-8", errors="ignore")
             for token in forbidden_post_processed:
                 assert token not in content, f"Forbidden post-processed token '{token}' found in {path.name}"
+
+
+# ---------------------------------------------------------------------------
+# 8. API Jobs Store TTL/Cap Cleanup, Configurable CORS & Constant-Time Token Auth
+# ---------------------------------------------------------------------------
+
+
+def test_no_bare_or_silent_broad_except_in_client_and_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Verify AST has zero bare/broad `except Exception` in wapor_client and wapor_core, and fallbacks log warnings."""
+    import ast
+    import logging
+    from wapor_core import WaPORDataError, run_growth_stage_analysis
+
+    for mod_path in (REPO_ROOT / "wapor_client.py", REPO_ROOT / "wapor_core" / "__init__.py"):
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler):
+                assert node.type is not None, f"Bare `except:` found in {mod_path.name}:{node.lineno}"
+                if isinstance(node.type, ast.Name):
+                    assert node.type.id != "Exception", (
+                        f"Broad `except Exception` found in {mod_path.name}:{node.lineno}"
+                    )
+                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    raise AssertionError(f"Silent `except ...: pass` found in {mod_path.name}:{node.lineno}")
+
+    # Verify fallback warning is logged when optional T fails in run_growth_stage_analysis
+    client = WaPORClient(cache_dir=tmp_path / "log_test_cache")
+
+    def _fake_ts(**kwargs):
+        if kwargs["variable"].endswith("-T-D"):
+            raise WaPORDataError("Simulated missing T dataset")
+        return {
+            "variable": kwargs["variable"],
+            "unit": "mm/day",
+            "region": {"bbox_wgs84": [32.0, 30.6, 32.01, 30.61], "area_km2": 1.0},
+            "data": [
+                {"start_date": "2024-01-01", "end_date": "2024-01-10", "number_of_days": 10, "value": 2.0},
+                {"start_date": "2024-01-11", "end_date": "2024-01-20", "number_of_days": 10, "value": 3.5},
+                {"start_date": "2024-01-21", "end_date": "2024-01-31", "number_of_days": 11, "value": 4.8},
+                {"start_date": "2024-02-01", "end_date": "2024-02-10", "number_of_days": 10, "value": 2.1},
+            ],
+        }
+
+    monkeypatch.setattr(client, "get_timeseries", _fake_ts)
+    with caplog.at_level(logging.WARNING, logger="wapor_mcp.core"):
+        gs = run_growth_stage_analysis(
+            client,
+            region=[32.0, 30.6, 32.01, 30.61],
+            level="L3",
+            start="2024-01-01",
+            end="2024-02-10",
+        )
+    assert gs["t_variable"] is None
+    assert any("L3-T-D" in rec.message and "Simulated missing T dataset" in rec.message for rec in caplog.records)
+
+
 

@@ -1,6 +1,7 @@
-# Core Geospatial & Scientific Stack (recommended via conda-forge: see environment.yml)
+# Pinned runtime & test dependencies for standalone WaPOR v3 MCP server
+# Exact versions verified against PyPI / active conda env (Python 3.11)
 numpy==2.4.6
-pandas==3.1.0
+pandas==2.3.3
 scipy==1.17.1
 rasterio==1.4.4
 geopandas==1.2.0
@@ -13,22 +14,8 @@ requests==2.34.2
 urllib3==2.8.0
 beautifulsoup4==4.15.0
 pypdf==7.1.1
-
-# FAO WaPOR v3 Downloader, MCP Server & FastAPI Backend
 wapordl==1.2.1
 mcp==2.3.0
-fastapi==0.165.0
 uvicorn==0.54.0
-httpx==0.29.0
-python-multipart==0.0.33
-
-# Reporting, Visualization & Interactive Explorer UI
-openpyxl==3.1.5
-matplotlib==3.11.2
-folium==0.20.0
-streamlit==1.67.0
-streamlit-folium==0.28.1
-
-# Automated Testing
 pytest==9.2.0
 anyio==4.16.0

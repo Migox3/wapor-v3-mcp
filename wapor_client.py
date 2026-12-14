@@ -18,6 +18,8 @@ import sys
 import tempfile
 from typing import Any
 
+logger = logging.getLogger("wapor_mcp.client")
+
 # ---------------------------------------------------------------------------
 # 1. Bootstrap Conda GDAL / PROJ paths on Windows before importing GDAL/wapordl
 # ---------------------------------------------------------------------------
@@ -32,8 +34,8 @@ def _configure_conda_gdal_env() -> None:
         if bin_dir.is_dir():
             try:
                 os.add_dll_directory(str(bin_dir))
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.debug("Could not register Conda DLL directory %s: %s", bin_dir, exc)
             current_path = os.environ.get("PATH", "")
             if str(bin_dir).lower() not in current_path.lower():
                 os.environ["PATH"] = f"{bin_dir}{os.pathsep}{current_path}"
@@ -58,8 +60,8 @@ def _configure_conda_gdal_env() -> None:
 
                 _gdal.SetConfigOption("GDAL_DRIVER_PATH", str(gdal_plugins))
                 _gdal.AllRegister()
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError) as exc:
+                logger.debug("Could not re-register GDAL plugins from %s: %s", gdal_plugins, exc)
 
 
 _configure_conda_gdal_env()
@@ -68,6 +70,7 @@ import geopandas as gpd  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from pyproj import Geod, Transformer  # noqa: E402
+from pyproj.exceptions import CRSError  # noqa: E402
 import rasterio  # noqa: E402
 from rasterio.features import geometry_mask  # noqa: E402
 from contextlib import contextmanager
@@ -77,6 +80,7 @@ import time
 from urllib3.util.retry import Retry
 import requests  # noqa: E402
 from requests.adapters import HTTPAdapter  # noqa: E402
+from shapely.errors import ShapelyError  # noqa: E402
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping, shape  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
@@ -88,8 +92,6 @@ from wapordl.variable_descriptions import WAPOR3_VARS  # noqa: E402
 
 # Disable tqdm progress bars inside wapordl so headless MCP stdio runs stay clean.
 ogr_gdal.use_tqdm = False
-
-logger = logging.getLogger("wapor_mcp.client")
 
 # ---------------------------------------------------------------------------
 # 2. Verified Constants, Retry Helpers & File Locks
@@ -146,7 +148,13 @@ def _retry_operation(
             return func()
         except (WaPORValidationError, ValueError):
             raise
-        except Exception as exc:
+        except (
+            requests.RequestException,
+            OSError,
+            RuntimeError,
+            TimeoutError,
+            rasterio.errors.RasterioError,
+        ) as exc:
             last_exc = exc
             if attempt >= max_retries:
                 break
@@ -240,7 +248,7 @@ class WaPORError(Exception):
     """Base error for WaPOR client operations."""
 
 
-class WaPORValidationError(WaPORError):
+class WaPORValidationError(WaPORError, ValueError):
     """Raised when user-supplied parameters fail validation (plain-language message)."""
 
 
@@ -663,7 +671,15 @@ class WaPORClient:
             self._l3_regions_mem = regions
             self._l3_regions_mem_loaded_at = time.time()
             return regions
-        except Exception as exc:
+        except (
+            requests.RequestException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            CRSError,
+        ) as exc:
             logger.warning("Falling back to cached or hardcoded L3_BBS because live L3-GRID fetch failed: %s", exc)
             if cache_file.is_file():
                 try:
@@ -710,7 +726,14 @@ class WaPORClient:
                     "bbox_or_point must be either [lon, lat] (2 numbers) or "
                     "[xmin, ymin, xmax, ymax] (4 numbers) in WGS84 (EPSG:4326)."
                 )
-            vals = [float(v) for v in bbox_or_point]
+            if any(isinstance(v, bool) for v in bbox_or_point):
+                raise WaPORValidationError("bbox_or_point coordinates must be numeric, not boolean.")
+            try:
+                vals = [float(v) for v in bbox_or_point]
+            except (TypeError, ValueError) as exc:
+                raise WaPORValidationError(f"bbox_or_point coordinates must be numeric: {exc}") from exc
+            if not np.isfinite(vals).all():
+                raise WaPORValidationError(f"bbox_or_point coordinates must be finite numbers, got {vals}.")
             if len(vals) == 2:
                 lon, lat = vals
                 if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
@@ -945,6 +968,10 @@ class WaPORClient:
                 raise WaPORValidationError(
                     f"Bounding box must have exactly 4 numbers [xmin, ymin, xmax, ymax] in WGS84, got {len(region)}."
                 )
+            if any(isinstance(x, bool) for x in region):
+                raise WaPORValidationError(
+                    "Bounding box values must be numeric [xmin, ymin, xmax, ymax], not boolean."
+                )
             try:
                 xmin, ymin, xmax, ymax = [float(x) for x in region]
             except (TypeError, ValueError) as exc:
@@ -991,7 +1018,8 @@ class WaPORClient:
                     )
             except WaPORValidationError:
                 raise
-            except Exception as exc:
+            except (ValueError, TypeError, KeyError, AttributeError, ShapelyError) as exc:
+                logger.warning("Invalid inline GeoJSON geometry rejected: %s", exc)
                 raise WaPORValidationError(f"Invalid GeoJSON geometry: {exc}") from exc
             region_kind = "geojson_inline"
 
@@ -1028,7 +1056,8 @@ class WaPORClient:
                 geom = unary_union(gdf.geometry.values)
             except WaPORValidationError:
                 raise
-            except Exception as exc:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, ShapelyError, CRSError) as exc:
+                logger.warning("Could not read vector file '%s': %s", fpath.name, exc)
                 raise WaPORValidationError(f"Could not read vector file '{fpath.name}': {exc}") from exc
             region_kind = f"file:{fpath.name}"
         else:
@@ -1222,7 +1251,15 @@ class WaPORClient:
                 max_retries=self.http_max_retries,
                 backoff_factor=self.http_backoff_factor,
             )
-        except Exception as exc:
+        except (
+            requests.RequestException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            logger.warning("Failed to query FAO GISMGR 2.0 raster URLs for '%s' (%s to %s): %s", code, start, end, exc)
             raise WaPORDataError(
                 f"Failed to query FAO GISMGR 2.0 raster URLs for '{code}' ({start} to {end}): {exc}"
             ) from exc
@@ -1302,7 +1339,16 @@ class WaPORClient:
                     max_retries=self.http_max_retries,
                     backoff_factor=self.http_backoff_factor,
                 )
-            except Exception as exc:
+            except (
+                requests.RequestException,
+                OSError,
+                RuntimeError,
+                ValueError,
+                KeyError,
+                TypeError,
+                rasterio.errors.RasterioError,
+            ) as exc:
+                logger.warning("Failed to read remote COG header for '%s': %s", code, exc)
                 raise WaPORDataError(f"Failed to read remote COG header for '{code}': {exc}") from exc
 
             wgs84_coords = (remote_info.get("wgs84Extent") or {}).get("coordinates", [[]])[0]
@@ -1351,7 +1397,16 @@ class WaPORClient:
                         max_retries=self.http_max_retries,
                         backoff_factor=self.http_backoff_factor,
                     )
-                except Exception as exc:
+                except (
+                    requests.RequestException,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    rasterio.errors.RasterioError,
+                ) as exc:
+                    logger.warning("Failed while downloading/clipping WaPOR v3 COG rasters for '%s': %s", code, exc)
                     raise WaPORDataError(
                         f"Failed while downloading/clipping WaPOR v3 COG rasters for '{code}': {exc}"
                     ) from exc
@@ -1726,6 +1781,19 @@ class WaPORClient:
                         f"timestep(s), giving total accumulated {base_qty} over the actual period."
                     ),
                 }
+            elif var_meta["variable_stem"] == "TBP":
+                cumulative_info = {
+                    "value": round(cumulative_sum, 6),
+                    "unit": var_meta["unit"],
+                    "is_derived": True,
+                    "source_variables": [var_meta["code"]],
+                    "formula": f"sum(spatial_mean({var_meta['code']}))",
+                    "total_days_covered": weighted_days,
+                    "explanation": (
+                        f"Derived from raw {var_meta['code']}: sum of annual spatial mean biomass totals across the "
+                        f"{len(bands)} timestep(s), giving total accumulated {var_meta['unit']} over the actual period."
+                    ),
+                }
             else:
                 cumulative_info = None
 
@@ -1840,10 +1908,12 @@ class WaPORClient:
                 logger.warning("Skipping unreadable cache metadata file %s: %s", mf, exc)
                 continue
 
+        raw_tif_files = [fp for fp in tif_files if not fp.name.startswith("CUSTOM_")]
         payload: dict[str, Any] = {
             "action": norm_action,
             "cache_dir": str(self.cache_dir),
-            "cached_datasets": len(tif_files),
+            "cached_datasets": len(raw_tif_files),
+            "derived_rasters": len(tif_files) - len(raw_tif_files),
             "total_size_mb": round(total_bytes / (1024 * 1024), 3),
         }
         if norm_action == "list":
@@ -1904,8 +1974,8 @@ class WaPORClient:
         elif cache_file.is_file():
             try:
                 return json.loads(cache_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                pass
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Could not read fallback workspace cache %s: %s", cache_file, exc)
         return payload
 
     def recommend_for_area(
@@ -1944,8 +2014,19 @@ class WaPORClient:
             location_label = f"Global Level-1 Region ({centroid_lon:.3f}°E, {centroid_lat:.3f}°N)"
 
         # Evaluate requested date range against WaPOR v2 (2009-2023) vs WaPOR v3 (2018-present)
-        req_start_dt = date.fromisoformat(start) if start else date(2018, 1, 1)
-        req_end_dt = date.fromisoformat(end) if end else datetime.now(timezone.utc).date()
+        parsed_start = _parse_iso_date(start, "start date") if (start is not None and str(start).strip()) else None
+        parsed_end = _parse_iso_date(end, "end date") if (end is not None and str(end).strip()) else None
+        if parsed_start is not None and parsed_end is not None and parsed_end < parsed_start:
+            raise WaPORValidationError(
+                f"End date ({parsed_end.isoformat()}) is before start date ({parsed_start.isoformat()}). "
+                "Please provide start <= end."
+            )
+        req_end_dt = parsed_end if parsed_end is not None else datetime.now(timezone.utc).date()
+        req_start_dt = (
+            parsed_start
+            if parsed_start is not None
+            else (min(WAPOR2_MIN_DATE, req_end_dt) if req_end_dt < WAPOR3_MIN_DATE else date(2018, 1, 1))
+        )
 
         v3_catalog = self._query_live_workspace_catalog("WAPOR-3")
         v2_catalog = self._query_live_workspace_catalog("WAPOR-2")

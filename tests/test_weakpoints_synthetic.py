@@ -32,7 +32,7 @@ import geopandas as gpd  # noqa: E402
 import numpy as np  # noqa: E402
 import rasterio  # noqa: E402
 from rasterio.transform import Affine  # noqa: E402
-from shapely.geometry import Point  # noqa: E402
+from shapely.geometry import Point, Polygon  # noqa: E402
 
 try:
     import pytest
@@ -425,8 +425,8 @@ def test_connected_zones_recover_exact_positions_and_hectares(tmp_path: Path) ->
 def test_persistence_distinguishes_persistent_transient_intermittent_and_gapped(tmp_path: Path) -> None:
     cache_dir, geojson_path = _build_synthetic_pivot_cache(tmp_path)
 
-    # Full multi-indicator Pivot-style run on synthetic cache with 30 m inward buffer
-    report = wp.analyze_pivot2_weakpoints(
+    # Full multi-indicator run on synthetic cache with 30 m inward buffer
+    report = wp.analyze_polygon_weakpoints(
         cache_dir=cache_dir,
         polygon_path=geojson_path,
         inward_buffer_m=30.0,
@@ -588,7 +588,7 @@ def test_transpiration_fraction_and_uniformity_exact_math() -> None:
 
 def test_anomaly_reports_contain_only_where_when_how_large_and_indicator(tmp_path: Path) -> None:
     cache_dir, geojson_path = _build_synthetic_pivot_cache(tmp_path)
-    report = wp.analyze_pivot2_weakpoints(
+    report = wp.analyze_polygon_weakpoints(
         cache_dir=cache_dir,
         polygon_path=geojson_path,
         inward_buffer_m=30.0,
@@ -641,6 +641,7 @@ def test_anomaly_reports_contain_only_where_when_how_large_and_indicator(tmp_pat
         "centroid_lat",
         "bbox_projected",
         "bbox_wgs84",
+        "geometry_wgs84",
         "centroid_row",
         "centroid_col",
         "row_min",
@@ -650,6 +651,164 @@ def test_anomaly_reports_contain_only_where_when_how_large_and_indicator(tmp_pat
     }
     z_sample = report["indicators"]["L3-AETI-D"]["dekads"][1]["zones"][0]
     assert set(z_sample.keys()) == expected_dekad_zone_keys
+
+
+# ---------------------------------------------------------------------------
+# 7. Polygon-Agnostic Analysis on a New Non-Pivot Polygon (No Pivot 2 Default)
+# ---------------------------------------------------------------------------
+
+
+def test_polygon_weakpoints_on_new_non_pivot_polygon(tmp_path: Path) -> None:
+    """Verify weakpoints analysis works on an unrelated concave L-shaped polygon and has no Pivot 2 fallback."""
+    import wapor_core
+
+    # Confirm Pivot 2 defaults/helpers are no longer exposed on default paths
+    assert not hasattr(wp, "DEFAULT_PIVOT2_GEOJSON")
+    assert not hasattr(wp, "analyze_pivot2_weakpoints")
+    assert not hasattr(wapor_core, "analyze_pivot2_weakpoints")
+
+    # Calling polygon loaders/analyzers without geometry or polygon_path must fail explicitly
+    try:
+        wp.load_polygon_wgs84()
+        raise AssertionError("Expected ValueError when neither geometry nor polygon_path is given.")
+    except ValueError:
+        pass
+
+    # Build a concave L-shaped farm block in Bekaa Valley (EPSG:32636, ~35.95 E, 33.80 N)
+    crs = "EPSG:32636"
+    x0, y0 = 770_000.0, 3_744_600.0
+    rows, cols = 30, 30
+    px = 20.0
+    transform = Affine(px, 0.0, x0, 0.0, -px, y0)
+
+    # 520 m x 520 m outer footprint minus 220 m x 220 m NE cutout -> concave L-shaped block
+    l_shape_utm = Polygon(
+        [
+            (x0 + 40.0, y0 - 560.0),   # SW
+            (x0 + 560.0, y0 - 560.0),  # SE
+            (x0 + 560.0, y0 - 260.0),  # Mid-East
+            (x0 + 340.0, y0 - 260.0),  # Inner corner
+            (x0 + 340.0, y0 - 40.0),   # Mid-North
+            (x0 + 40.0, y0 - 40.0),    # NW
+            (x0 + 40.0, y0 - 560.0),
+        ]
+    )
+    gdf_wgs84 = gpd.GeoDataFrame({"name": ["Bekaa L-Block"]}, geometry=[l_shape_utm], crs=crs).to_crs(epsg=4326)
+    l_shape_wgs84 = gdf_wgs84.geometry.iloc[0]
+    geojson_path = tmp_path / "bekaa_l_block.geojson"
+    gdf_wgs84.to_file(geojson_path, driver="GeoJSON")
+    bbox_wgs84 = [round(float(v), 6) for v in gdf_wgs84.total_bounds]
+
+    cache_dir = tmp_path / "bekaa_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    rows_idx, cols_idx = np.indices((rows, cols))
+    checker = ((rows_idx + cols_idx) % 2 == 0).astype(np.float64)
+    aeti_base = 5.5 + np.where(checker > 0, 0.1, -0.1)
+    t_base = 4.6 + np.where(checker > 0, 0.1, -0.1)
+
+    # Plant a 3x3 persistent weak zone (0.36 ha) inside the southern wing (rows 20..22, cols 16..18)
+    # and a 2x2 transient dip (0.16 ha) ONLY in Dekad 2 in the western wing (rows 7..8, cols 6..7)
+    aeti_bands: list[np.ndarray] = []
+    t_bands: list[np.ndarray] = []
+    for d_idx in range(len(DEKADS)):
+        aeti = aeti_base.copy()
+        t_val = t_base.copy()
+        if d_idx in (0, 1, 2):  # 3 consecutive dekads -> persistent
+            aeti[20:23, 16:19] = 2.0
+            t_val[20:23, 16:19] = 0.8
+        if d_idx == 1:  # transient only in 1 dekad
+            aeti[7:9, 6:8] = 2.1
+            t_val[7:9, 6:8] = 0.9
+        aeti_bands.append(np.rint(aeti / 0.1).astype(np.int16))
+        t_bands.append(np.rint(t_val / 0.1).astype(np.uint8))
+
+    for var_code, bands_raw, dtype, nodata in (
+        ("L3-AETI-D", aeti_bands, "int16", -9999.0),
+        ("L3-T-D", t_bands, "uint8", 255.0),
+    ):
+        ckey = f"{var_code}_BKA_2025-03-01_2025-04-10_lblock"
+        with rasterio.open(
+            cache_dir / f"{ckey}.tif",
+            "w",
+            driver="GTiff",
+            height=rows,
+            width=cols,
+            count=len(bands_raw),
+            dtype=dtype,
+            crs=crs,
+            transform=transform,
+            nodata=nodata,
+        ) as dst:
+            dst.scales = tuple(0.1 for _ in bands_raw)
+            dst.offsets = tuple(0.0 for _ in bands_raw)
+            for idx, arr in enumerate(bands_raw, start=1):
+                dst.write(arr, idx)
+        (cache_dir / f"{ckey}.meta.json").write_text(
+            json.dumps(
+                {
+                    "cache_key": ckey,
+                    "variable": var_code,
+                    "l3_region_used": "BKA",
+                    "l3_region_caption": "Bekaa",
+                    "requested_period": {"start": DEKADS[0]["start_date"], "end": DEKADS[-1]["end_date"]},
+                    "bbox_wgs84": bbox_wgs84,
+                    "area_km2": 0.222,
+                    "download_date": "2026-12-01T00:00:00Z",
+                    "bands": [
+                        {
+                            "start_date": d["start_date"],
+                            "end_date": d["end_date"],
+                            "number_of_days": d["number_of_days"],
+                            "source_filename": f"{var_code}.{d['start_date']}.tif",
+                        }
+                        for d in DEKADS
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    # Calling analyze_polygon_weakpoints without geometry or polygon_path must raise ValueError
+    try:
+        wp.analyze_polygon_weakpoints(cache_dir=cache_dir, variables=("L3-AETI-D", "L3-T-D"))
+        raise AssertionError("Expected ValueError when neither geometry nor polygon_path is given.")
+    except ValueError:
+        pass
+
+    # Run directly from in-memory Shapely geometry (no file path needed)
+    rep_geom = wp.analyze_polygon_weakpoints(
+        cache_dir=cache_dir,
+        geometry=l_shape_wgs84,
+        variables=("L3-AETI-D", "L3-T-D"),
+        inward_buffer_m=20.0,
+    )
+    # Also verify polygon_path produces identical results
+    rep_path = wp.analyze_polygon_weakpoints(
+        cache_dir=cache_dir,
+        polygon_path=geojson_path,
+        variables=("L3-AETI-D", "L3-T-D"),
+        inward_buffer_m=20.0,
+    )
+
+    for rep in (rep_geom, rep_path):
+        assert set(rep["indicators"].keys()) == {"L3-AETI-D", "L3-T-D", "T_fraction"}
+        for ind in ("L3-AETI-D", "L3-T-D", "T_fraction"):
+            ind_rep = rep["indicators"][ind]
+            assert ind_rep["l3_region_used"] == "BKA"
+            assert ind_rep["persistent_zone_count"] == 1
+            pz = ind_rep["persistent_zones"][0]
+            assert pz["consecutive_dekad_count"] == 3
+            assert pz["pixel_count"] == 9
+            assert abs(pz["area_ha"] - 0.36) < 1e-9
+            # Southern wing planted block: rows 20..22, cols 16..18 -> centroid x = x0 + 17.5*20, y = y0 - 21.5*20
+            assert abs(pz["centroid_x"] - (x0 + 350.0)) < 1e-6
+            assert abs(pz["centroid_y"] - (y0 - 430.0)) < 1e-6
+            # Uniformity metrics are computed and valid
+            assert 0.0 < ind_rep["uniformity"][0]["cu_pct"] <= 100.0
+            assert 0.0 < ind_rep["uniformity"][0]["du_lq_pct"] <= 100.0
+            assert ind_rep["uniformity"][0]["cv"] >= 0.0
 
 
 if __name__ == "__main__":
@@ -662,4 +821,5 @@ if __name__ == "__main__":
         test_persistence_distinguishes_persistent_transient_intermittent_and_gapped(_p / "t4")
         test_transpiration_fraction_and_uniformity_exact_math()
         test_anomaly_reports_contain_only_where_when_how_large_and_indicator(_p / "t5")
+        test_polygon_weakpoints_on_new_non_pivot_polygon(_p / "t6")
         print("ALL SYNTHETIC WEAKPOINTS TESTS PASSED.")

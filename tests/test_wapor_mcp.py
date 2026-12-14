@@ -407,6 +407,7 @@ def test_mcp_inproc_tools_errors_and_jsonl_logging(
                 "manage_cache",
                 "recommend_wapor_setup",
                 "compute_derived_indicator",
+                "compute_custom_formula",
                 "analyze_spatial_weakpoints",
                 "analyze_growth_stages",
                 "get_nearby_validation",
@@ -475,7 +476,7 @@ def test_mcp_stdio_subprocess_roundtrip(tmp_path: Path) -> None:
     async def _run() -> None:
         async with Client(params) as client:
             tools_res = await client.list_tools()
-            assert len(tools_res.tools) == 13
+            assert len(tools_res.tools) == 14
             cache_res = await client.call_tool("manage_cache", {"action": "status"})
             assert cache_res.is_error is False
             data = json.loads(cache_res.content[0].text)

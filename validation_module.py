@@ -19,6 +19,7 @@ from bs4 import BeautifulSoup
 import geopandas as gpd
 from pyproj import Geod
 from pypdf import PdfReader
+from shapely.errors import ShapelyError
 from shapely.geometry import (
     GeometryCollection,
     MultiPolygon,
@@ -30,6 +31,8 @@ from shapely.geometry import (
 from shapely.ops import nearest_points, unary_union
 from wapordl.bounding_boxes import L2_BB, L3_BBS
 from wapordl.variable_descriptions import WAPOR3_VARS
+
+from wapor_client import WaPORValidationError
 
 BASE_DIR = Path(__file__).resolve().parent
 REFERENCES_DIR = BASE_DIR / "references"
@@ -186,7 +189,7 @@ def _build_official_fao_area_geometries() -> dict[str, dict[str, Any]]:
 _OFFICIAL_AREA_GEOMS = _build_official_fao_area_geometries()
 
 
-def _parse_query_region(region: Any) -> dict[str, Any]:
+def _parse_query_region(region: Any, *, allow_file_paths: bool = True) -> dict[str, Any]:
     """Parse a point, bounding box, GeoJSON dict/string, or vector file path into a Shapely geometry."""
     if isinstance(region, str):
         stripped = region.strip()
@@ -194,16 +197,25 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
             try:
                 region = json.loads(stripped)
             except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid JSON region string: {exc}") from exc
+                raise WaPORValidationError(f"Invalid JSON region string: {exc}") from exc
         else:
+            if not allow_file_paths:
+                raise WaPORValidationError(
+                    "Local file paths are not accepted by this endpoint for security. "
+                    "Provide [lon, lat], [xmin, ymin, xmax, ymax], or an inline GeoJSON object."
+                )
             fpath = Path(stripped)
             if not fpath.is_file():
-                raise ValueError(
+                raise WaPORValidationError(
                     f"Region string '{stripped}' is neither valid JSON nor an existing vector file path."
+                )
+            if fpath.suffix.lower() not in (".geojson", ".json", ".shp", ".gpkg", ".kml"):
+                raise WaPORValidationError(
+                    f"Unsupported vector file extension '{fpath.suffix}'. Accepted formats: .geojson, .shp, .gpkg, .kml."
                 )
             gdf = gpd.read_file(fpath)
             if gdf.empty:
-                raise ValueError(f"Vector file '{fpath.name}' contains no features.")
+                raise WaPORValidationError(f"Vector file '{fpath.name}' contains no features.")
             if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
                 gdf = gdf.to_crs(epsg=4326)
             geom = unary_union(gdf.geometry.values)
@@ -220,8 +232,10 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
     if isinstance(region, (list, tuple)):
         if len(region) == 2:
             lon, lat = float(region[0]), float(region[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise WaPORValidationError("Point coordinates must be finite numbers.")
             if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
-                raise ValueError(
+                raise WaPORValidationError(
                     f"Point [{lon}, {lat}] is outside valid WGS84 bounds (lon -180..180, lat -90..90)."
                 )
             pt = Point(lon, lat)
@@ -235,12 +249,14 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
             }
         if len(region) == 4:
             xmin, ymin, xmax, ymax = [float(x) for x in region]
+            if not all(math.isfinite(v) for v in (xmin, ymin, xmax, ymax)):
+                raise WaPORValidationError("Bounding box coordinates must be finite numbers.")
             if xmin >= xmax or ymin >= ymax:
-                raise ValueError(
+                raise WaPORValidationError(
                     f"Invalid bounding box [{xmin}, {ymin}, {xmax}, {ymax}]: expected xmin < xmax and ymin < ymax."
                 )
             if xmin < -180.0 or xmax > 180.0 or ymin < -90.0 or ymax > 90.0:
-                raise ValueError(
+                raise WaPORValidationError(
                     f"Bounding box [{xmin}, {ymin}, {xmax}, {ymax}] is outside valid WGS84 bounds."
                 )
             bgeom = box(xmin, ymin, xmax, ymax)
@@ -253,7 +269,7 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
                 "centroid_lat": float(c.y),
                 "bounds": [xmin, ymin, xmax, ymax],
             }
-        raise ValueError(
+        raise WaPORValidationError(
             "List/tuple region must have either 2 numbers [lon, lat] or 4 numbers [xmin, ymin, xmax, ymax]."
         )
 
@@ -262,8 +278,10 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
         if ("lat" in region and "lon" in region) or ("latitude" in region and "longitude" in region):
             lat = float(region.get("lat", region.get("latitude")))
             lon = float(region.get("lon", region.get("longitude")))
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise WaPORValidationError("Point coordinates must be finite numbers.")
             if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
-                raise ValueError(
+                raise WaPORValidationError(
                     f"Point (lon={lon}, lat={lat}) is outside valid WGS84 bounds."
                 )
             pt = Point(lon, lat)
@@ -277,28 +295,33 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
             }
 
         gtype = region.get("type")
-        if gtype == "FeatureCollection":
-            feats = region.get("features") or []
-            if not feats:
-                raise ValueError("GeoJSON FeatureCollection contains no features.")
-            geom = unary_union([shape(f["geometry"]) for f in feats if f.get("geometry")])
-        elif gtype == "Feature":
-            if not region.get("geometry"):
-                raise ValueError("GeoJSON Feature has a null geometry.")
-            geom = shape(region["geometry"])
-        elif gtype in ("Point", "Polygon", "MultiPolygon", "MultiPoint"):
-            geom = shape(region)
-        else:
-            raise ValueError(f"Unsupported region dict or GeoJSON type '{gtype}'.")
+        try:
+            if gtype == "FeatureCollection":
+                feats = region.get("features") or []
+                if not feats:
+                    raise WaPORValidationError("GeoJSON FeatureCollection contains no features.")
+                geom = unary_union([shape(f["geometry"]) for f in feats if f.get("geometry")])
+            elif gtype == "Feature":
+                if not region.get("geometry"):
+                    raise WaPORValidationError("GeoJSON Feature has a null geometry.")
+                geom = shape(region["geometry"])
+            elif gtype in ("Point", "Polygon", "MultiPolygon", "MultiPoint"):
+                geom = shape(region)
+            else:
+                raise WaPORValidationError(f"Unsupported region dict or GeoJSON type '{gtype}'.")
+        except WaPORValidationError:
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, ShapelyError) as exc:
+            raise WaPORValidationError(f"Invalid GeoJSON geometry: {exc}") from exc
 
         if geom.is_empty:
-            raise ValueError("Region geometry is empty.")
+            raise WaPORValidationError("Region geometry is empty.")
         if not geom.is_valid:
             geom = geom.buffer(0)
         c = geom.centroid
         b_xmin, b_ymin, b_xmax, b_ymax = geom.bounds
         if b_xmin < -180.0 or b_xmax > 180.0 or b_ymin < -90.0 or b_ymax > 90.0:
-            raise ValueError(f"GeoJSON geometry bounds {list(geom.bounds)} fall outside WGS84.")
+            raise WaPORValidationError(f"GeoJSON geometry bounds {list(geom.bounds)} fall outside WGS84.")
         return {
             "kind": f"geojson:{geom.geom_type}",
             "is_point": isinstance(geom, Point),
@@ -308,7 +331,7 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
             "bounds": [round(float(v), 6) for v in geom.bounds],
         }
 
-    raise ValueError(
+    raise WaPORValidationError(
         "Unsupported region format. Provide [lon, lat], [xmin, ymin, xmax, ymax], "
         "{'lon': ..., 'lat': ...}, a GeoJSON dict/string, or a vector file path."
     )
@@ -317,7 +340,7 @@ def _parse_query_region(region: Any) -> dict[str, Any]:
 def _normalize_variable_query(variable: str) -> dict[str, Any]:
     """Parse a WaPOR v3 variable code (e.g. 'L2-AETI-D') or stem (e.g. 'AETI', 'RET', 'TBP')."""
     if not isinstance(variable, str) or not variable.strip():
-        raise ValueError("variable must be a non-empty string such as 'L1-AETI-D' or 'AETI'.")
+        raise WaPORValidationError("variable must be a non-empty string such as 'L1-AETI-D' or 'AETI'.")
 
     raw = variable.strip().upper()
     level: str | None = None
@@ -528,8 +551,16 @@ def _format_registry_record(
         "site_name": rec["site_name"],
         "country": rec["country"],
         "geometry_type": rec["geometry_type"],
-        "latitude": _parse_numeric_coord(rec.get("latitude", "")) or rec.get("latitude"),
-        "longitude": _parse_numeric_coord(rec.get("longitude", "")) or rec.get("longitude"),
+        "latitude": (
+            lat_val
+            if (lat_val := _parse_numeric_coord(rec.get("latitude", ""))) is not None
+            else rec.get("latitude")
+        ),
+        "longitude": (
+            lon_val
+            if (lon_val := _parse_numeric_coord(rec.get("longitude", ""))) is not None
+            else rec.get("longitude")
+        ),
         "area_identifier": rec["area_identifier"],
         "coordinate_source": rec["coordinate_source"],
         "period": f"{rec['period_start']} to {rec['period_end']}",
@@ -563,6 +594,8 @@ def get_nearby_validation(
     variable: str,
     max_distance_km: float = 500.0,
     top_k: int = 3,
+    *,
+    allow_file_paths: bool = True,
 ) -> dict[str, Any]:
     """Find the nearest published FAO WaPOR validation records for a region and variable.
 
@@ -580,15 +613,17 @@ def get_nearby_validation(
     top_k:
         Maximum number of primary matching records to return (default ``3``).
     """
-    if float(max_distance_km) < 0:
-        raise ValueError("max_distance_km must be >= 0.")
-    if int(top_k) < 1:
-        raise ValueError("top_k must be >= 1.")
-
+    if isinstance(max_distance_km, bool) or not isinstance(max_distance_km, (int, float)):
+        raise WaPORValidationError("max_distance_km must be a finite number >= 0, not boolean.")
     max_dist = float(max_distance_km)
+    if not math.isfinite(max_dist) or max_dist < 0:
+        raise WaPORValidationError("max_distance_km must be a finite number >= 0.")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or int(top_k) < 1:
+        raise WaPORValidationError("top_k must be an integer >= 1.")
+
     k = int(top_k)
 
-    q_reg = _parse_query_region(region)
+    q_reg = _parse_query_region(region, allow_file_paths=allow_file_paths)
     q_var = _normalize_variable_query(variable)
     q_geom = q_reg["geometry"]
     q_lon = q_reg["centroid_lon"]
@@ -1017,9 +1052,9 @@ def search_references(query: str, top_k: int = 4) -> dict[str, Any]:
     and URL. If no passage matches the query keywords, returns an empty result list.
     """
     if not isinstance(query, str) or not query.strip():
-        raise ValueError("query must be a non-empty search string.")
-    if int(top_k) < 1:
-        raise ValueError("top_k must be >= 1.")
+        raise WaPORValidationError("query must be a non-empty search string.")
+    if isinstance(top_k, bool) or int(top_k) < 1:
+        raise WaPORValidationError("top_k must be an integer >= 1.")
 
     k = int(top_k)
     q_tokens = _tokenize_search_terms(query)

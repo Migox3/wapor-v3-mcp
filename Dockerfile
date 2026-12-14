@@ -1,22 +1,30 @@
-FROM condaforge/miniforge3:latest
-
-LABEL org.opencontainers.image.title="wapor-v3-mcp"
-LABEL org.opencontainers.image.description="FAO WaPOR v3 MCP Server & FastAPI Agro-Hydrological Backend"
-LABEL org.opencontainers.image.licenses="MIT"
+FROM condaforge/miniforge3:26.9.4-2
 
 WORKDIR /app
 
 COPY environment.yml /app/environment.yml
-RUN mamba env create -f /app/environment.yml && \
-    mamba clean -afy
 
-ENV PATH="/opt/conda/envs/wapor2/bin:${PATH}"
-ENV CONDA_DEFAULT_ENV="wapor2"
-ENV PYTHONUNBUFFERED="1"
+RUN conda env create -f /app/environment.yml && \
+    conda clean --all --yes
+
+SHELL ["conda", "run", "-n", "wapor-mcp", "/bin/bash", "-c"]
 
 COPY . /app
 
-EXPOSE 8000 8080
+# Create non-root user and ensure runtime cache/logs directories are writable
+RUN groupadd --system --gid 10001 wapor && \
+    useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/wapor wapor && \
+    mkdir -p /app/cache /app/logs && \
+    chown -R wapor:wapor /app && \
+    python -c "import server, wapor_core, wapor_client, weakpoints, validation_module; print('Standalone MCP imports verified:', len(server.mcp._tool_manager._tools), 'tools')"
 
-# By default run the FastAPI backend on loopback; override CMD for MCP stdio or streamable-http
-CMD ["python", "api.py", "--host", "127.0.0.1", "--port", "8000"]
+ENV PATH="/opt/conda/envs/wapor-mcp/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/wapor
+
+USER wapor
+
+EXPOSE 8000
+
+ENTRYPOINT ["python", "server.py"]
+CMD []

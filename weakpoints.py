@@ -1,5 +1,5 @@
 """Spatial weak-point, persistence, transpiration-fraction, and uniformity analysis
-on cached FAO WaPOR v3 GeoTIFFs (e.g. Pivot 2).
+on cached FAO WaPOR v3 GeoTIFFs for any study-area polygon.
 
 Capabilities exposed:
   1. Per-pixel spatial z-scores for a single dekad (`compute_dekad_zscores`, `get_dekad_zscores`).
@@ -74,13 +74,13 @@ from pyproj import CRS, Geod, Transformer  # noqa: E402
 import rasterio  # noqa: E402
 from rasterio.features import geometry_mask  # noqa: E402
 from rasterio.transform import Affine  # noqa: E402
+import shapely  # noqa: E402
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping, shape  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / "weakpoints_config.toml"
 DEFAULT_CACHE_DIR = REPO_ROOT / "cache"
-DEFAULT_PIVOT2_GEOJSON = REPO_ROOT / "tests" / "Pivot_2_Satellite_Circle.geojson"
 
 _WGS84_GEOD = Geod(ellps="WGS84")
 
@@ -285,7 +285,7 @@ def _expected_scale_and_unit(variable: str) -> tuple[float, str]:
 
 
 def load_polygon_wgs84(
-    polygon_path: str | Path | None = DEFAULT_PIVOT2_GEOJSON,
+    polygon_path: str | Path | None = None,
     geometry: Polygon | MultiPolygon | None = None,
 ) -> Polygon | MultiPolygon:
     """Load a 2D study-area Polygon/MultiPolygon in WGS84 (`EPSG:4326`)."""
@@ -367,12 +367,12 @@ def load_cached_raster_stack(
     variable: str,
     *,
     cache_dir: str | Path = DEFAULT_CACHE_DIR,
-    polygon_path: str | Path | None = DEFAULT_PIVOT2_GEOJSON,
+    polygon_path: str | Path | None = None,
     geometry: Polygon | MultiPolygon | None = None,
     start: str | None = None,
     end: str | None = None,
 ) -> CachedRasterStack:
-    """Locate and load the cached GeoTIFF stack for `variable` covering the study polygon (Pivot 2 by default).
+    """Locate and load the cached GeoTIFF stack for `variable` covering the caller's study polygon.
 
     Masks per-band `nodata` (e.g. `-9999.0` on Int16 or `255.0` on Byte) BEFORE applying the
     verified WaPOR v3 scale factor and offset. Does not perform any network I/O.
@@ -728,7 +728,7 @@ def get_dekad_zscores(
     stack: CachedRasterStack,
     dekad_start_date: str,
     *,
-    polygon_path: str | Path | None = DEFAULT_PIVOT2_GEOJSON,
+    polygon_path: str | Path | None = None,
     geometry: Polygon | MultiPolygon | None = None,
     inward_buffer_m: float | None = None,
     config: WeakpointsConfig | None = None,
@@ -833,6 +833,69 @@ def _label_connected_2d(mask: np.ndarray, connectivity: int) -> list[list[tuple[
     return components
 
 
+def _round_coords_recursive(obj: Any, decimals: int = 6) -> Any:
+    if isinstance(obj, (list, tuple)):
+        if len(obj) == 2 and isinstance(obj[0], (int, float)) and isinstance(obj[1], (int, float)):
+            return [round(float(obj[0]), decimals), round(float(obj[1]), decimals)]
+        return [_round_coords_recursive(x, decimals) for x in obj]
+    return obj
+
+
+def _build_exact_pixel_contour_wgs84(
+    rows: np.ndarray,
+    cols: np.ndarray,
+    transform: Affine,
+    to_wgs84: Transformer | None,
+) -> dict[str, Any] | None:
+    """Dissolve a zone's exact raster pixels into a pixel-contoured WGS84 GeoJSON Polygon/MultiPolygon."""
+    a, b, c_off = float(transform.a), float(transform.b), float(transform.c)
+    d, e, f_off = float(transform.d), float(transform.e), float(transform.f)
+    north_up = abs(b) < 1e-15 and abs(d) < 1e-15
+
+    cells: list[Polygon] = []
+    for r_val, c_val in zip(rows.tolist(), cols.tolist()):
+        r_f, c_f = float(r_val), float(c_val)
+        if north_up:
+            x0 = c_off + c_f * a
+            x1 = x0 + a
+            y0 = f_off + r_f * e
+            y1 = y0 + e
+            cells.append(box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+        else:
+            corners = [
+                (c_off + c_f * a + r_f * b, f_off + c_f * d + r_f * e),
+                (c_off + (c_f + 1.0) * a + r_f * b, f_off + (c_f + 1.0) * d + r_f * e),
+                (c_off + (c_f + 1.0) * a + (r_f + 1.0) * b, f_off + (c_f + 1.0) * d + (r_f + 1.0) * e),
+                (c_off + c_f * a + (r_f + 1.0) * b, f_off + c_f * d + (r_f + 1.0) * e),
+            ]
+            cells.append(Polygon(corners))
+
+    if not cells:
+        return None
+    dissolved = unary_union(cells)
+    if dissolved.is_empty:
+        return None
+    if to_wgs84 is not None:
+        dissolved = shapely.transform(
+            dissolved,
+            lambda coords: np.column_stack(to_wgs84.transform(coords[:, 0], coords[:, 1])),
+        )
+    if not dissolved.is_valid:
+        dissolved = dissolved.buffer(0)
+    if isinstance(dissolved, GeometryCollection):
+        polys = [g for g in dissolved.geoms if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty]
+        if not polys:
+            return None
+        dissolved = unary_union(polys)
+    if not isinstance(dissolved, (Polygon, MultiPolygon)) or dissolved.is_empty:
+        return None
+    gj = mapping(dissolved)
+    return {
+        "type": gj["type"],
+        "coordinates": _round_coords_recursive(gj["coordinates"], 6),
+    }
+
+
 def _compute_spatial_footprint_geometry(
     rows: np.ndarray,
     cols: np.ndarray,
@@ -840,7 +903,7 @@ def _compute_spatial_footprint_geometry(
     crs_str: str,
     to_wgs84: Transformer | None,
 ) -> dict[str, Any]:
-    """Compute exact projected & WGS84 centroids and outer-corner bounding boxes for a pixel set."""
+    """Compute exact projected & WGS84 centroids, bounding boxes, and pixel-contoured polygon for a pixel set."""
     # Pixel centers: transform * (col + 0.5, row + 0.5)
     cols_c = cols.astype(np.float64) + 0.5
     rows_c = rows.astype(np.float64) + 0.5
@@ -887,6 +950,7 @@ def _compute_spatial_footprint_geometry(
 
     crs_obj = CRS.from_user_input(crs_str)
     proj_decimals = 2 if crs_obj.is_projected else 6
+    contour_wgs84 = _build_exact_pixel_contour_wgs84(rows, cols, transform, to_wgs84)
 
     return {
         "crs": crs_str,
@@ -901,6 +965,7 @@ def _compute_spatial_footprint_geometry(
             round(ymax_p, proj_decimals),
         ],
         "bbox_wgs84": bbox_wgs84,
+        "geometry_wgs84": contour_wgs84,
         "centroid_row": round(float(np.mean(rows)), 3),
         "centroid_col": round(float(np.mean(cols)), 3),
         "row_min": int(np.min(rows)),
@@ -1279,7 +1344,7 @@ def analyze_persistence(
 def analyze_stack_persistence(
     stack: CachedRasterStack,
     *,
-    polygon_path: str | Path | None = DEFAULT_PIVOT2_GEOJSON,
+    polygon_path: str | Path | None = None,
     geometry: Polygon | MultiPolygon | None = None,
     inward_buffer_m: float | None = None,
     config: WeakpointsConfig | None = None,
@@ -1636,14 +1701,14 @@ def compute_uniformity(
 
 
 # ---------------------------------------------------------------------------
-# 9. Full Pivot 2 (or Synthetic Cache) Multi-Indicator Analysis Entry Point
+# 9. Polygon-Agnostic Multi-Indicator Weakpoints Analysis Entry Point
 # ---------------------------------------------------------------------------
 
 
-def analyze_pivot2_weakpoints(
+def analyze_polygon_weakpoints(
     *,
     cache_dir: str | Path = DEFAULT_CACHE_DIR,
-    polygon_path: str | Path | None = DEFAULT_PIVOT2_GEOJSON,
+    polygon_path: str | Path | None = None,
     geometry: Polygon | MultiPolygon | None = None,
     inward_buffer_m: float | None = None,
     variables: Sequence[str] = ("L3-AETI-D", "L3-T-D", "L3-NPP-D"),
@@ -1652,13 +1717,17 @@ def analyze_pivot2_weakpoints(
     end: str | None = None,
     config_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run weak-point, persistence, transpiration-fraction, and uniformity analysis on cached GeoTIFFs.
+    """Run polygon-agnostic weak-point, persistence, transpiration-fraction, and uniformity analysis.
 
     Returns a compact JSON-serializable report containing ONLY factual location (`where`),
     timing (`when`), extent/magnitude (`how large`), and variable/metric (`which indicator`) records.
     """
     cfg = load_config(config_path)
     buf_m = cfg.default_inward_buffer_m if inward_buffer_m is None else float(inward_buffer_m)
+    if not math.isfinite(buf_m) or buf_m < 0.0:
+        raise ValueError(
+            f"inward_buffer_m must be a finite non-negative distance in meters (>= 0.0), got {inward_buffer_m!r}."
+        )
     geom_wgs84 = load_polygon_wgs84(polygon_path=polygon_path, geometry=geometry)
 
     stacks: dict[str, CachedRasterStack] = {}
@@ -1721,8 +1790,10 @@ def analyze_pivot2_weakpoints(
 
         t_stk = stacks[t_code_found]
         a_stk = stacks[aeti_code_found]
+        t_by_date = {b["start_date"]: i for i, b in enumerate(t_stk.bands)}
         a_by_date = {b["start_date"]: i for i, b in enumerate(a_stk.bands)}
-        for t_i, b in enumerate(tf_stack.bands):
+        for b in tf_stack.bands:
+            t_i = t_by_date[b["start_date"]]
             a_i = a_by_date[b["start_date"]]
             tf_stat = compute_transpiration_fraction(
                 t_stk.data[t_i],
@@ -1887,32 +1958,6 @@ def analyze_pivot2_weakpoints(
         "transpiration_fraction_summary": t_fraction_dekad_series,
         "indicators": indicators_report,
     }
-
-
-def analyze_polygon_weakpoints(
-    *,
-    cache_dir: str | Path = DEFAULT_CACHE_DIR,
-    polygon_path: str | Path | None = None,
-    geometry: Polygon | MultiPolygon | None = None,
-    inward_buffer_m: float | None = None,
-    variables: Sequence[str] = ("L3-AETI-D", "L3-T-D", "L3-NPP-D"),
-    include_t_fraction: bool = True,
-    start: str | None = None,
-    end: str | None = None,
-    config_path: str | Path | None = None,
-) -> dict[str, Any]:
-    """Polygon-agnostic weak-point, persistence, transpiration-fraction, and uniformity analysis."""
-    return analyze_pivot2_weakpoints(
-        cache_dir=cache_dir,
-        polygon_path=polygon_path,
-        geometry=geometry,
-        inward_buffer_m=inward_buffer_m,
-        variables=variables,
-        include_t_fraction=include_t_fraction,
-        start=start,
-        end=end,
-        config_path=config_path,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -2139,10 +2184,15 @@ def compute_growth_stage_analysis(
         )
 
     # Whole-season totals
-    season_aeti_mm = sum(p["aeti_total_mm"] for p in phases_out if p["aeti_total_mm"] is not None)
+    has_any_aeti = any(p["aeti_total_mm"] is not None for p in phases_out)
+    season_aeti_mm = (
+        sum(p["aeti_total_mm"] for p in phases_out if p["aeti_total_mm"] is not None)
+        if has_any_aeti
+        else None
+    )
     has_any_t = any(p["t_total_mm"] is not None for p in phases_out)
     season_t_mm = sum(p["t_total_mm"] for p in phases_out if p["t_total_mm"] is not None) if has_any_t else None
-    if season_t_mm is not None and season_aeti_mm > 0:
+    if season_aeti_mm is not None and season_t_mm is not None and season_aeti_mm > 0:
         season_tf = float(np.clip(season_t_mm / season_aeti_mm, cfg.clip_t_fraction_min, cfg.clip_t_fraction_max))
     else:
         season_tf = None
@@ -2174,9 +2224,13 @@ def compute_growth_stage_analysis(
             "min_season_days_for_growth_stages": cfg.min_season_days_for_growth_stages,
         },
         "season_totals": {
-            "aeti_total_mm": round(season_aeti_mm, 4),
+            "aeti_total_mm": round(season_aeti_mm, 4) if season_aeti_mm is not None else None,
             "t_total_mm": round(season_t_mm, 4) if season_t_mm is not None else None,
-            "e_plus_i_total_mm": round(max(0.0, season_aeti_mm - season_t_mm), 4) if season_t_mm is not None else None,
+            "e_plus_i_total_mm": (
+                round(max(0.0, season_aeti_mm - season_t_mm), 4)
+                if (season_aeti_mm is not None and season_t_mm is not None)
+                else None
+            ),
             "seasonal_t_over_aeti_fraction": round(season_tf, 4) if season_tf is not None else None,
             "seasonal_t_over_aeti_pct": round(season_tf * 100.0, 2) if season_tf is not None else None,
         },

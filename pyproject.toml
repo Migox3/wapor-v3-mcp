@@ -1,56 +1,59 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "wapor-v3-mcp"
 version = "1.1.0"
-description = "FAO WaPOR v3 Model Context Protocol (MCP) Server, Shared Core Engine, and FastAPI Agro-Hydrological Backend"
+description = "Standalone Model Context Protocol (MCP) server for raw FAO WaPOR v3 remote sensing water productivity data"
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
 authors = [
-  { name = "WaPOR v3 MCP Contributors" }
+    { name = "Migox3" }
 ]
-keywords = ["FAO", "WaPOR", "MCP", "FastAPI", "evapotranspiration", "water-productivity", "remote-sensing", "QGIS"]
+keywords = ["wapor", "fao", "mcp", "model-context-protocol", "remote-sensing", "evapotranspiration", "water-productivity"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: GIS",
+]
 dependencies = [
-  "numpy>=2.0.0",
-  "pandas>=2.2.0",
-  "scipy>=1.13.0",
-  "rasterio>=1.3.10",
-  "geopandas>=1.0.0",
-  "shapely>=2.0.0",
-  "pyproj>=3.6.0",
-  "pyogrio>=0.9.0",
-  "requests>=2.31.0",
-  "urllib3>=2.0.0",
-  "beautifulsoup4>=4.12.0",
-  "pypdf>=5.0.0",
-  "wapordl==1.2.1",
-  "mcp>=2.0.0",
-  "fastapi>=0.115.0",
-  "uvicorn>=0.30.0",
-  "httpx>=0.27.0",
-  "python-multipart>=0.0.20",
-  "openpyxl>=3.1.0",
-  "matplotlib>=3.8.0",
-  "folium>=0.17.0",
+    "numpy==2.4.6",
+    "pandas==2.3.3",
+    "scipy==1.17.1",
+    "rasterio==1.4.4",
+    "geopandas==1.2.0",
+    "shapely==2.2.0",
+    "pyproj==3.7.2",
+    "pyogrio==0.12.1",
+    "xarray==2026.9.0",
+    "netCDF4==1.7.4",
+    "requests==2.34.2",
+    "urllib3==2.8.0",
+    "beautifulsoup4==4.15.0",
+    "pypdf==7.1.1",
+    "wapordl==1.2.1",
+    "mcp==2.3.0",
+    "uvicorn==0.54.0",
 ]
 
 [project.optional-dependencies]
-ui = [
-  "streamlit>=1.40.0",
-  "streamlit-folium>=0.24.0",
+dev = [
+    "pytest==9.2.0",
+    "anyio==4.16.0",
 ]
-test = [
-  "pytest>=8.0.0",
-  "anyio>=4.0.0",
-]
+
+[project.scripts]
+wapor-v3-mcp = "server:main"
+
+[project.urls]
+Homepage = "https://github.com/Migox3/wapor-v3-mcp"
+Repository = "https://github.com/Migox3/wapor-v3-mcp"
+Issues = "https://github.com/Migox3/wapor-v3-mcp/issues"
+"Web Assistant" = "https://github.com/Migox3/wapor-v3-assistant"
 
 [tool.setuptools]
-py-modules = ["wapor_client", "weakpoints", "validation_module", "server", "api"]
+py-modules = ["wapor_client", "weakpoints", "validation_module", "server"]
 packages = ["wapor_core"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-ra -q"

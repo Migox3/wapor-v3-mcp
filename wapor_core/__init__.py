@@ -15,10 +15,14 @@ Unifies:
 from __future__ import annotations
 
 from collections import deque
+import logging
 import math
 from pathlib import Path
 import sys
 from typing import Any, Callable, Sequence
+from xml.sax.saxutils import escape as _xml_escape
+
+logger = logging.getLogger("wapor_mcp.core")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -44,7 +48,6 @@ from weakpoints import (  # noqa: E402
     CachedRasterStack,
     WeakpointsConfig,
     analyze_persistence,
-    analyze_pivot2_weakpoints,
     analyze_polygon_weakpoints,
     analyze_stack_persistence,
     build_transpiration_fraction_stack,
@@ -66,8 +69,18 @@ from pyproj import CRS, Transformer  # noqa: E402
 import rasterio  # noqa: E402
 from rasterio.features import shapes as rio_shapes  # noqa: E402
 from rasterio.warp import Resampling, reproject  # noqa: E402
+import requests  # noqa: E402
 from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
+
+from wapor_core.formula import (  # noqa: E402
+    ALLOWED_FUNCTIONS,
+    FormulaAdviceError,
+    compute_custom_formula,
+    parse_and_validate_formula,
+    parse_natural_formula_text,
+    preview_custom_formula,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -246,12 +259,17 @@ def magic_select_connected_area(
          returns a clear warning.
     """
     cfg = config if config is not None else load_config()
+    if not (math.isfinite(float(lon)) and math.isfinite(float(lat))) or not (-180.0 <= float(lon) <= 180.0 and -90.0 <= float(lat) <= 90.0):
+        raise WaPORValidationError(f"Coordinates ({lon}, {lat}) fall outside valid WGS84 bounds.")
+    radius_m = float(search_radius_m)
+    if not math.isfinite(radius_m) or radius_m <= 0.0 or radius_m > 25_000.0:
+        raise WaPORValidationError("search_radius_m must be between 1 and 25,000 meters.")
     rel_tol = float(relative_tolerance_pct) if relative_tolerance_pct is not None else cfg.magic_relative_tolerance_pct
 
     # Build local search window in WGS84
-    d_lat = float(search_radius_m) / 111_320.0
+    d_lat = radius_m / 111_320.0
     cos_lat = max(0.1, math.cos(math.radians(lat)))
-    d_lon = float(search_radius_m) / (111_320.0 * cos_lat)
+    d_lon = radius_m / (111_320.0 * cos_lat)
     search_bbox = [round(lon - d_lon, 6), round(lat - d_lat, 6), round(lon + d_lon, 6), round(lat + d_lat, 6)]
 
     # Determine finest covering variable if not specified
@@ -272,11 +290,23 @@ def magic_select_connected_area(
     var_meta = parse_variable_code(chosen_var)
     eff_l3 = l3_code if var_meta["level"] == "L3" else None
 
-    # First check if a cached GeoTIFF in client.cache_dir already covers (lon, lat)
-    pt_wgs84 = Point(lon, lat)
+    def _point_pixel_in_stack(stk: CachedRasterStack) -> tuple[int, int] | None:
+        crs_s = CRS.from_user_input(stk.crs)
+        if crs_s.to_epsg() != 4326:
+            px_x, px_y = Transformer.from_crs("EPSG:4326", crs_s, always_xy=True).transform(lon, lat)
+        else:
+            px_x, px_y = lon, lat
+        inv = ~stk.transform
+        col_f = float(inv.a) * float(px_x) + float(inv.b) * float(px_y) + float(inv.c)
+        row_f = float(inv.d) * float(px_x) + float(inv.e) * float(px_y) + float(inv.f)
+        rr, cc = int(math.floor(row_f)), int(math.floor(col_f))
+        sh, sw = stk.data.shape[1], stk.data.shape[2]
+        return (rr, cc) if (0 <= rr < sh and 0 <= cc < sw) else None
+
+    # First check if a cached GeoTIFF in client.cache_dir already contains (lon, lat)
     stack: CachedRasterStack | None = None
     try:
-        stack = load_cached_raster_stack(
+        cand_stack = load_cached_raster_stack(
             chosen_var,
             cache_dir=client.cache_dir,
             polygon_path=None,
@@ -284,7 +314,10 @@ def magic_select_connected_area(
             start=None,
             end=None,
         )
-    except FileNotFoundError:
+        if _point_pixel_in_stack(cand_stack) is not None:
+            stack = cand_stack
+    except FileNotFoundError as exc:
+        logger.debug("No cached raster covering (%s, %s) for %s: %s", lon, lat, chosen_var, exc)
         stack = None
 
     if stack is None:
@@ -329,7 +362,8 @@ def magic_select_connected_area(
         rx, ry = lon, lat
 
     inv_tf = ~stack.transform
-    c_float, r_float = inv_tf * (rx, ry)
+    c_float = float(inv_tf.a) * float(rx) + float(inv_tf.b) * float(ry) + float(inv_tf.c)
+    r_float = float(inv_tf.d) * float(rx) + float(inv_tf.e) * float(ry) + float(inv_tf.f)
     r_seed, c_seed = int(math.floor(r_float)), int(math.floor(c_float))
     height, width = mean_2d.shape
 
@@ -469,6 +503,34 @@ def run_spatial_weakpoints_analysis(
         step_logger(f"Validating study area and fetching '{variable}' ({start} to {end})...")
 
     var_meta = parse_variable_code(variable)
+    if inward_buffer_m is not None:
+        if isinstance(inward_buffer_m, bool) or not isinstance(inward_buffer_m, (int, float)):
+            raise WaPORValidationError(
+                f"inward_buffer_m must be a finite non-negative distance in meters (>= 0.0), got {inward_buffer_m!r}."
+            )
+        buf_val = float(inward_buffer_m)
+        if not math.isfinite(buf_val) or buf_val < 0.0:
+            raise WaPORValidationError(
+                f"inward_buffer_m must be a finite non-negative distance in meters (>= 0.0), got {inward_buffer_m!r}."
+            )
+    else:
+        buf_val = None
+
+    reg_info = client._resolve_region(
+        region, var_meta["level"], l3_region=l3_region, allow_file_paths=allow_file_paths
+    )
+    geom_wgs84 = reg_info["geometry"]
+
+    if buf_val is not None and buf_val > 0.0:
+        gs_wgs84 = gpd.GeoSeries([geom_wgs84], crs="EPSG:4326")
+        utm_crs = gs_wgs84.estimate_utm_crs()
+        eroded = gs_wgs84.to_crs(utm_crs).iloc[0].buffer(-buf_val)
+        if eroded.is_empty or eroded.area <= 0.0:
+            raise WaPORValidationError(
+                f"inward_buffer_m ({buf_val} m) completely erodes the study polygon "
+                f"({reg_info['area_ha']} ha). Use a smaller inward buffer or omit inward_buffer_m."
+            )
+
     ts_main = client.get_timeseries(
         region=region,
         variable=variable,
@@ -479,10 +541,6 @@ def run_spatial_weakpoints_analysis(
         include_validation=False,
         allow_file_paths=allow_file_paths,
     )
-    reg_info = client._resolve_region(
-        region, var_meta["level"], l3_region=l3_region, allow_file_paths=allow_file_paths
-    )
-    geom_wgs84 = reg_info["geometry"]
 
     variables_to_analyze = [var_meta["code"]]
     if include_t_fraction and var_meta["variable_stem"] == "AETI" and var_meta["frequency_code"] == "D":
@@ -501,16 +559,27 @@ def run_spatial_weakpoints_analysis(
                 allow_file_paths=allow_file_paths,
             )
             variables_to_analyze.append(t_code)
-        except Exception:
-            pass
+        except (
+            WaPORError,
+            OSError,
+            ValueError,
+            KeyError,
+            requests.RequestException,
+            rasterio.errors.RasterioError,
+        ) as exc:
+            logger.warning(
+                "Skipping optional companion transpiration dataset '%s' for T/AETI partitioning: %s",
+                t_code,
+                exc,
+            )
 
     if step_logger:
         step_logger("Running inward-buffered spatial z-scores, uniformity (CU, DU_lq, CV), and persistence...")
 
     default_buf = (
         wp.load_config().default_inward_buffer_m
-        if (inward_buffer_m is None and var_meta["level"] == "L3")
-        else (0.0 if inward_buffer_m is None else float(inward_buffer_m))
+        if (buf_val is None and var_meta["level"] == "L3")
+        else (0.0 if buf_val is None else buf_val)
     )
 
     report = analyze_polygon_weakpoints(
@@ -582,7 +651,19 @@ def run_growth_stage_analysis(
             include_validation=False,
             allow_file_paths=allow_file_paths,
         )
-    except Exception as exc:
+    except (
+        WaPORError,
+        OSError,
+        ValueError,
+        KeyError,
+        requests.RequestException,
+        rasterio.errors.RasterioError,
+    ) as exc:
+        logger.warning(
+            "Optional transpiration dataset '%s' unavailable for growth-stage analysis; continuing with AETI only: %s",
+            t_code,
+            exc,
+        )
         ts_t = None
 
     if step_logger:
@@ -754,12 +835,14 @@ def generate_qgis_project_qgs(
 ) -> str:
     """Generate a ready-to-open QGIS 3 XML project file (.qgs) referencing exported GeoTIFF layers."""
     xmin, ymin, xmax, ymax = bbox_wgs84
+    safe_title = _xml_escape(str(project_title), {'"': "&quot;"})
+    safe_crs = _xml_escape(str(crs_epsg), {'"': "&quot;"})
     layers_xml = []
     tree_xml = []
     for idx, lyr in enumerate(layer_Entries, start=1):
         lid = f"wapor_layer_{idx}"
-        lname = lyr["name"]
-        lfile = lyr["filename"]
+        lname = _xml_escape(str(lyr["name"]), {'"': "&quot;"})
+        lfile = _xml_escape(str(lyr["filename"]), {'"': "&quot;"})
         tree_xml.append(
             f'    <layer-tree-layer id="{lid}" name="{lname}" checked="Qt::Checked" expanded="1" source="./{lfile}" providerKey="gdal"/>'
         )
@@ -770,7 +853,7 @@ def generate_qgis_project_qgs(
       <layername>{lname}</layername>
       <srs>
         <spatialrefsys>
-          <authid>{crs_epsg}</authid>
+          <authid>{safe_crs}</authid>
         </spatialrefsys>
       </srs>
       <provider>gdal</provider>
@@ -780,11 +863,11 @@ def generate_qgis_project_qgs(
     tree_block = "\n".join(tree_xml)
     layers_block = "\n".join(layers_xml)
     return f"""<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
-<qgis projectname="{project_title}" version="3.34.0-Prizren">
-  <title>{project_title}</title>
+<qgis projectname="{safe_title}" version="3.34.0-Prizren">
+  <title>{safe_title}</title>
   <projectCrs>
     <spatialrefsys>
-      <authid>{crs_epsg}</authid>
+      <authid>{safe_crs}</authid>
     </spatialrefsys>
   </projectCrs>
   <layer-tree-group>

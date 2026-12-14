@@ -1,6 +1,6 @@
 """Model Context Protocol (MCP) server for FAO WaPOR v3 spatial statistics and agro-hydrological analytics.
 
-Exposes 13 MCP tools backed by ``WaPORClient`` (``wapor_client.py``) and ``wapor_core``:
+Exposes 14 MCP tools backed by ``WaPORClient`` (``wapor_client.py``) and ``wapor_core``:
   1. ``list_variables``           — Discover verified raw WaPOR v3 variable codes, units, scales, and levels.
   2. ``list_l3_regions``          — Discover the 37 Level-3 (20 m) irrigated regions and resolve overlaps.
   3. ``get_dataset_info``         — Inspect live FAO GISMGR 2.0 resolution, CRS, scale/nodata, and latest date.
@@ -9,11 +9,12 @@ Exposes 13 MCP tools backed by ``WaPORClient`` (``wapor_client.py``) and ``wapor
   6. ``manage_cache``             — Inspect or clear local ``cache/`` GeoTIFF subsets and download dates.
   7. ``recommend_wapor_setup``    — Live WaPOR v2/v3 version and spatial level recommendation for any polygon.
   8. ``compute_derived_indicator``— Derived agro-hydrological ratios/balances computed strictly from raw WaPOR v3.
-  9. ``analyze_spatial_weakpoints``— Derived inward-buffered spatial z-scores, uniformity, and persistent weak zones.
- 10. ``analyze_growth_stages``    — Derived 4-phase seasonal crop growth-stage aggregates from raw AETI & T.
- 11. ``get_nearby_validation``    — Geodesic lookup of nearest published FAO WaPOR validation records.
- 12. ``list_references``          — Official FAO reference manifest (``references/manifest.csv``).
- 13. ``search_references``        — Keyword search across official FAO-56 and WaPOR documentation.
+  9. ``compute_custom_formula``   — Safe AST-whitelisted custom math formulas strictly over raw WaPOR v3 variables.
+ 10. ``analyze_spatial_weakpoints``— Derived inward-buffered spatial z-scores, uniformity, and persistent weak zones.
+ 11. ``analyze_growth_stages``    — Derived 4-phase seasonal crop growth-stage aggregates from raw AETI & T.
+ 12. ``get_nearby_validation``    — Geodesic lookup of nearest published FAO WaPOR validation records.
+ 13. ``list_references``          — Official FAO reference manifest (``references/manifest.csv``).
+ 14. ``search_references``        — Keyword search across official FAO-56 and WaPOR documentation.
 
 Raw-data policy:
   Every number returned traces to verified raw FAO WaPOR v3 catalog variable codes pulled directly
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
 import os
@@ -33,12 +35,16 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
+
+from pydantic import WithJsonSchema
 
 # Import wapor_client / wapor_core first so Conda GDAL/PROJ environment variables are set on Windows
 # before GDAL/rasterio initialize.
 from wapor_client import WaPORClient, WaPORError
 from wapor_core import (
+    FormulaAdviceError,
+    compute_custom_formula as _compute_custom_formula,
     run_derived_indicators_analysis as _run_derived_indicators_analysis,
     run_growth_stage_analysis as _run_growth_stage_analysis,
     run_spatial_weakpoints_analysis as _run_spatial_weakpoints_analysis,
@@ -49,13 +55,18 @@ from validation_module import (
     search_references as _search_references,
 )
 
-# Keep stdout strictly clean for MCP stdio JSON-RPC frames; route logs to stderr at WARNING.
-logging.basicConfig(
-    stream=sys.stderr,
-    level=logging.WARNING,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    force=True,
-)
+def _configure_stdio_logging(force: bool = False) -> None:
+    """Keep stdout strictly clean for MCP stdio JSON-RPC frames without clobbering host loggers on import."""
+    if force or not logging.getLogger().handlers:
+        logging.basicConfig(
+            stream=sys.stderr,
+            level=logging.WARNING,
+            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            force=force,
+        )
+
+
+_configure_stdio_logging(force=False)
 logger = logging.getLogger("wapor_mcp.server")
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
@@ -126,6 +137,22 @@ def _execute_tool(
     t0 = time.perf_counter()
     try:
         response = func()
+    except FormulaAdviceError as exc:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        advice_json = json.dumps(exc.advice, ensure_ascii=False)
+        _append_call_log(
+            {
+                "timestamp_utc": started_utc,
+                "tool": tool_name,
+                "arguments": arguments,
+                "status": "error",
+                "duration_ms": elapsed_ms,
+                "error_type": type(exc).__name__,
+                "error": advice_json,
+                "response": None,
+            }
+        )
+        raise ToolError(advice_json) from exc
     except WaPORError as exc:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         _append_call_log(
@@ -187,6 +214,9 @@ SERVER_INSTRUCTIONS = (
     "date range, L3 region used (when applicable), UTC download_date, and explicit is_derived + formula "
     "fields whenever a value is derived from raw WaPOR v3 data."
 )
+
+CoordNumber = Annotated[Any, WithJsonSchema({"type": "number"})]
+RegionInput = list[CoordNumber] | str | dict[str, Any]
 
 mcp = MCPServer(
     name="wapor-v3",
@@ -261,7 +291,7 @@ def list_variables(
 
 @mcp.tool(structured_output=False)
 def list_l3_regions(
-    bbox_or_point: list[float] | None = None,
+    bbox_or_point: list[CoordNumber] | None = None,
     search: str | None = None,
 ) -> dict[str, Any]:
     """List the 37 FAO WaPOR v3 Level-3 (20 m) irrigated regions with their 3-letter codes, names, UTM CRS, and WGS84 bounds.
@@ -313,7 +343,7 @@ def get_dataset_info(
 
 @mcp.tool(structured_output=False)
 def get_timeseries(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     variable: str,
     start: str,
     end: str,
@@ -389,7 +419,7 @@ def get_timeseries(
 
 @mcp.tool(structured_output=False)
 def get_area_summary(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     variable: str,
     start: str,
     end: str,
@@ -476,7 +506,7 @@ def manage_cache(action: str = "status", confirm: bool = False) -> dict[str, Any
 
 @mcp.tool(structured_output=False)
 def recommend_wapor_setup(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     start: str | None = None,
     end: str | None = None,
 ) -> dict[str, Any]:
@@ -494,7 +524,7 @@ def recommend_wapor_setup(
 
 @mcp.tool(structured_output=False)
 def compute_derived_indicator(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     indicator_id: str,
     start: str,
     end: str,
@@ -532,8 +562,59 @@ def compute_derived_indicator(
 
 
 @mcp.tool(structured_output=False)
+def compute_custom_formula(
+    region: RegionInput,
+    formula: str,
+    start: str,
+    end: str,
+    aliases: dict[str, str] | None = None,
+    level: str = "L3",
+    frequency: str = "D",
+    l3_region: str | None = None,
+    mask_rules: dict[str, Any] | None = None,
+    mode: str = "timeseries",
+) -> dict[str, Any]:
+    """Safely evaluate a user-defined mathematical formula strictly over raw FAO WaPOR v3 variables using an AST whitelist (no eval/exec).
+
+    Supports short catalog stems (AETI, T, E, I, RET, PCP, NPP, RSM, etc.), full codes (e.g. 'L3-AETI-D'),
+    optional aliases (e.g. {'a': 'AETI', 'b': 'RET'}), arithmetic (+ - * / **, unary -), comparisons, and
+    safe functions (abs, sqrt, log, exp, min, max, clip, where). Supports mode='timeseries' (area-mean)
+    and mode='raster' (aligned per-pixel GeoTIFF). Always returns is_derived=True, source_variables,
+    formula (as typed & normalized), units, dates, and structured {code, reason, suggestion} advice on errors.
+    """
+    return _execute_tool(
+        "compute_custom_formula",
+        {
+            "region": region,
+            "formula": formula,
+            "aliases": aliases,
+            "level": level,
+            "frequency": frequency,
+            "start": start,
+            "end": end,
+            "l3_region": l3_region,
+            "mask_rules": mask_rules,
+            "mode": mode,
+        },
+        lambda: _compute_custom_formula(
+            get_client(),
+            region=region,
+            formula=formula,
+            aliases=aliases,
+            level=level,
+            frequency=frequency,
+            start=start,
+            end=end,
+            l3_region=l3_region,
+            mask_rules=mask_rules,
+            mode=mode,
+        ),
+    )
+
+
+@mcp.tool(structured_output=False)
 def analyze_spatial_weakpoints(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     variable: str,
     start: str,
     end: str,
@@ -571,7 +652,7 @@ def analyze_spatial_weakpoints(
 
 @mcp.tool(structured_output=False)
 def analyze_growth_stages(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     start: str,
     end: str,
     level: str = "L3",
@@ -603,7 +684,7 @@ def analyze_growth_stages(
 
 @mcp.tool(structured_output=False)
 def get_nearby_validation(
-    region: list[float] | str | dict[str, Any],
+    region: RegionInput,
     variable: str,
     max_distance_km: float = 500.0,
     top_k: int = 3,
@@ -626,6 +707,7 @@ def get_nearby_validation(
             variable=variable,
             max_distance_km=max_distance_km,
             top_k=top_k,
+            allow_file_paths=get_client().allow_file_paths,
         ),
     )
 
@@ -696,12 +778,66 @@ def _is_loopback_host(host: str) -> bool:
     return host.strip().lower() in ("127.0.0.1", "localhost", "::1")
 
 
+def build_streamable_http_app(
+    *,
+    host: str = "127.0.0.1",
+    path: str = "/mcp",
+    api_token: str | None = None,
+) -> Any:
+    """Build the Streamable-HTTP ASGI app, wrapping with constant-time Bearer auth when `api_token` is set."""
+    starlette_app = mcp.streamable_http_app(streamable_http_path=path, host=host)
+    clean_token = (api_token or "").strip()
+    if not clean_token:
+        return starlette_app
+
+    expected_bytes = clean_token.encode("utf-8")
+
+    async def _bearer_auth_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await starlette_app(scope, receive, send)
+            return
+
+        auth_val = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"authorization":
+                auth_val = v.decode("latin-1").strip()
+                break
+
+        authorized = False
+        if auth_val.lower().startswith("bearer "):
+            candidate = auth_val[7:].strip().encode("utf-8")
+            authorized = hmac.compare_digest(candidate, expected_bytes)
+
+        if not authorized:
+            body = json.dumps({"detail": "Missing or invalid Bearer token."}).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"www-authenticate", b"Bearer"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        await starlette_app(scope, receive, send)
+
+    return _bearer_auth_app
+
+
 def main(argv: list[str] | None = None) -> None:
+    _configure_stdio_logging(force=True)
     args = build_arg_parser().parse_args(argv)
     if args.transport == "stdio":
         mcp.run(transport="stdio")
     else:
-        token = args.api_token or os.environ.get("WAPOR_API_TOKEN", "").strip()
+        import uvicorn
+
+        token = (args.api_token or os.environ.get("WAPOR_API_TOKEN", "")).strip()
         if not _is_loopback_host(args.host) and not token:
             raise SystemExit(
                 f"Security error: binding streamable-http to non-loopback host '{args.host}' requires "
@@ -709,12 +845,8 @@ def main(argv: list[str] | None = None) -> None:
             )
         if not _is_loopback_host(args.host):
             get_client().allow_file_paths = False
-        mcp.run(
-            transport="streamable-http",
-            host=args.host,
-            port=args.port,
-            streamable_http_path=args.path,
-        )
+        http_app = build_streamable_http_app(host=args.host, path=args.path, api_token=token or None)
+        uvicorn.run(http_app, host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

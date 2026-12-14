@@ -1,35 +1,33 @@
-name: WaPOR v3 MCP & FastAPI CI
+name: CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main ]
 
 jobs:
-  test:
+  offline-tests:
     runs-on: ubuntu-latest
     defaults:
       run:
-        shell: bash -l {0}
+        shell: bash -el {0}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Miniforge / Conda environment
+      - name: Set up Miniforge (pinned)
         uses: conda-incubator/setup-miniconda@v3
         with:
-          miniforge-variant: Miniforge3
-          miniforge-version: latest
-          use-mamba: true
-          activate-environment: wapor2
+          miniforge-version: "26.9.4-2"
           environment-file: environment.yml
+          activate-environment: wapor-mcp
+          auto-activate-base: false
 
-      - name: Verify GDAL, Rasterio, and WaPORDL environment
+      - name: Verify standalone MCP imports & 14 tools
         run: |
-          python -c "import wapor_client, weakpoints, wapor_core, server, api; print('Imports OK')"
+          python -c "import wapordl, mcp, rasterio, shapely, server, wapor_core; tools = sorted(server.mcp._tool_manager._tools); print('Tools:', len(tools), tools); assert len(tools) == 14"
 
-      - name: Run Offline Unit, Synthetic & FastAPI Test Suite
+      - name: Run offline unit & MCP integration tests
         run: |
-          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_api_and_growth_stages.py -v
+          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_core_and_growth_stages.py tests/test_formula_mcp.py -m "not live" -v

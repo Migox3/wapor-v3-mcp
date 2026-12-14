@@ -1,156 +1,182 @@
-# FAO WaPOR v3 MCP Server & Agro-Hydrological Analytics Backend (`wapor-v3-mcp`)
+# WaPOR v3 MCP Server (`wapor-v3-mcp`)
 
-A production-grade **Model Context Protocol (MCP) Server**, **Shared Core Package (`wapor_core`)**, and **FastAPI Backend (`api.py`)** for querying, validating, caching, and analyzing **FAO WaPOR v3** (and legacy **WaPOR v2**) satellite water-productivity and evapotranspiration rasters across **any polygon on Earth**.
-
----
-
-## 📜 License & FAO WaPOR Data Attribution
-
-- **Source Code License:** Released under the **[MIT License](LICENSE)**.
-- **FAO WaPOR Data Attribution (`CC-BY-NC-SA-3.0-IGO`):**  
-  All WaPOR v2 and WaPOR v3 remote-sensing datasets retrieved by this software belong to the **Food and Agriculture Organization of the United Nations (FAO)** and are licensed under the **[Creative Commons Attribution-NonCommercial-ShareAlike 3.0 IGO (CC BY-NC-SA 3.0 IGO)](https://creativecommons.org/licenses/by-nc-sa/3.0/igo/)**.  
-  Any publication, map, dashboard, or report using data retrieved through this server **must** include the attribution:
-  > *Source: FAO Water Productivity Open-access portal (WaPOR v3), https://data.apps.fao.org/wapor/ (FAO GISMGR 2.0 Catalog API: https://data.apps.fao.org/gismgr/api/v2/catalog/workspaces/WAPOR-3; licensed under CC BY-NC-SA 3.0 IGO).*
+> **Standalone Model Context Protocol (MCP) server for raw FAO WaPOR v3 remote sensing water productivity data.**
+> Plug all **14 FAO WaPOR v3 spatial, time-series, weak-zone, crop growth-stage, custom formula, and FAO-56 reference tools** directly into Claude Desktop, Cursor, Google Antigravity, Gemini CLI, VS Code, Windsurf, or any MCP-compatible AI agent.
+>
+> Looking for the interactive web map, open AI chat assistant, analytics dashboard, Magic Wand field selector, and one-click GeoJSON/Shapefile/GeoTIFF/Excel export app?
+> See the companion repository: **[`Migox3/wapor-v3-assistant`](https://github.com/Migox3/wapor-v3-assistant)**.
 
 ---
 
-## 🔬 Raw WaPOR v3 Data & Derived-Indicator Policy
+## Core Guarantees & Strict Raw-Data Policy
 
-- **Strictly Raw FAO WaPOR v3 Data Only:** Every dataset retrieved by the MCP server (`server.py`), FastAPI backend (`api.py`), and Explorer UI comes directly from official **FAO WaPOR v3** catalog rasters via FAO GISMGR 2.0 (`https://data.apps.fao.org/gismgr/api/v2/catalog/workspaces/WAPOR-3`), applying only each band's official GDAL/catalog `scale_factor`, `offset`, and `nodata` mask. No external bias-corrections or post-processed CSV columns are used anywhere.
-- **Full Variable-Code Traceability:** Every numeric output traces directly to one or more of the **57 verified raw WaPOR v3 catalog variable codes** (`source_variables`), together with exact units, dates, L3 region used (when applicable), and UTC `download_date`.
-- **Transparent Derived Indicators:** Whenever an indicator is derived (such as dekad totals `rate * days`, seasonal cumulative totals, agro-hydrological ratios/water productivity, spatial uniformity/z-scores/weak zones, or 4-phase crop growth-stage aggregates), it is computed **exclusively from raw WaPOR v3 values** and explicitly labeled **`is_derived: true`** with its **`source_variables`** and exact **`formula`** returned and displayed.
-
----
-
-## ✨ Key Capabilities
-
-1. **57 Verified FAO WaPOR v3 Variables Across 3 Spatial Levels (`L1`, `L2`, `L3`)**
-   - **Level 1 (`L1-*`, `~300 m` / `~5 km` PCP / `~30 km` RET):** Global coverage (`2018–present`).
-   - **Level 2 (`L2-*`, `~100 m`):** Africa & Near East continental coverage (`[-30.0, -40.0, 65.0, 40.0]`).
-   - **Level 3 (`L3-*`, `20 m`, or `10 m` in `THR`):** 37 high-resolution irrigated agricultural areas in local UTM projection.
-2. **Live WaPOR Version (`v2` vs. `v3`) & Resolution Recommendation Engine**
-   - Queries the live FAO GISMGR 2.0 catalog (`WAPOR-3` and `WAPOR-2`) for any polygon, checks pixel density and area caps, explains why the recommended level fits best, and lists all directly downloadable indicators with units and dates.
-3. **Derived Agro-Hydrological Indicators & Ready-to-Open QGIS `.qgs` Projects**
-   - Computes **$T/\text{AETI}$** (transpiration fraction), **$E/\text{AETI}$** (evaporation loss fraction), **$\text{AETI}/\text{RET}$** (relative ET / crop water adequacy), **$1 - \text{AETI}/\text{RET}$** (ET deficit), **$\text{GBWP}$** ($0.2222 \times \text{NPP} / \text{AETI}$), **$\text{NBWP}$** ($0.2222 \times \text{NPP} / T$), and **$\text{AETI} - \text{PCP}$** (net irrigation water requirement).
-   - Generates ready-to-open **QGIS 3 Project files (`.qgs`)**, copy-paste **QGIS Raster Calculator formulas**, and **PyQGIS scripts**.
-4. **Polygon-Agnostic Spatial Weak-Zone, Uniformity & Seasonal Growth-Stage Analysis**
-   - Inward edge-exclusion buffer (`30 m` default on `20 m` L3 rasters, with automatic `0 m` fallback on small polygons or coarse grids), spatial anomaly z-scores ($z \le -1.5$), Christiansen Uniformity ($\text{CU}$), Low-Quarter Distribution Uniformity ($\text{DU}_{lq}$), Spatial $\text{CV}$, multi-dekad persistence, and **4-phase seasonal crop growth-stage partitioning** (`Establishment`, `Development`, `Peak Canopy`, `Senescence`).
-   - Data-driven **Magic Selection** (`magic_select_connected_area`) that auto-segments connected homogeneous field patches around any clicked `(lon, lat)` seed pixel from cached or live WaPOR rasters.
-5. **Hardened Networking, Caching & Security**
-   - Automatic HTTP & GDAL retry with exponential backoff (`429/5xx`), cross-platform file locks on cache writes, `24 h` TTL on the L3 region catalog, automatic cache refresh for rasters inside FAO's `~6-dekad` (`65-day`) reprocessing window, confirmation guard on cache clearing, and strict client file-path rejection (`allow_file_paths=False` in the FastAPI backend).
-   - Loopback binding (`127.0.0.1`) by default; non-loopback network binding requires an explicit Bearer token (`WAPOR_API_TOKEN`).
+- **Raw FAO WaPOR v3 Only**: Every retrieval and derived computation pulls strictly from raw FAO WaPOR v3 GISMGR 2.0 Cloud-Optimized GeoTIFFs (COGs) with official catalog scale/offset factors and dynamic nodata masking. No post-processed or bias-corrected series are used anywhere.
+- **Explicit Provenance**: Every response returns `source_variables` (exact catalog codes such as `L3-AETI-D`, `L1-RET-D`), `unit`, `value_type` (`daily_rate` vs `dekad_total` / `monthly_total` / `annual_total`), `valid_pixel_count`, and `download_date` (UTC).
+- **Transparent Derived Calculations**: Any derived metric (`compute_derived_indicator`, `compute_custom_formula`, `analyze_spatial_weakpoints`, `analyze_growth_stages`, `period_cumulative_total`) is labeled `is_derived: true` with the exact `formula` / `formulas` and `source_variables`.
+- **Safe Any-Polygon Analysis**: Supports WGS84 bounding boxes, GeoJSON geometry/Feature/FeatureCollection, or local vector files (over `stdio` when enabled; disabled automatically on non-loopback Streamable HTTP hosts), with automatic L3 region detection across all 37 FAO Level-3 zones, ellipsoidal area caps, and deterministic local raster caching (`cache/`).
 
 ---
 
-## 🛠️ Cross-Platform Installation (Windows, macOS, Linux, Docker)
+## Available MCP Tools (14)
 
-### Option 1: Conda / Mamba (Recommended on Windows, macOS & Linux)
+| # | Tool | Purpose |
+|---|---|---|
+| 1 | `list_variables` | Search/filter the 57 live raw WaPOR v3 variables (`L1` / `L2` / `L3`, `D` / `M` / `A`, explicit rate-vs-total classification). |
+| 2 | `list_l3_regions` | List all 37 FAO WaPOR v3 Level-3 20 m / 10 m regions with UTM EPSG and bounding boxes. |
+| 3 | `get_dataset_info` | Return live GISMGR 2.0 metadata, resolution, native scale/offset/nodata, date coverage, and raster count. |
+| 4 | `get_timeseries` | Extract area-weighted zonal statistics time series from cached/live COGs (`convert_dekad_to_total` labeled derived). |
+| 5 | `get_area_summary` | Compute period `mean`, `min`, `max`, `std`, `valid_pixel_count`, and derived `period_cumulative_total`. |
+| 6 | `manage_cache` | Inspect (`status`, `list`) or clear local cached GeoTIFFs (`confirm=true`). |
+| 7 | `recommend_wapor_setup` | Query live `WAPOR-3` and `WAPOR-2` catalogs to recommend level, pixel resolution, and available variables for a region. |
+| 8 | `compute_derived_indicator` | Compute 7 derived agro-hydrological indicators (`T_OVER_AETI`, `E_OVER_AETI`, `AETI_OVER_RET`, `WATER_DEFICIT_INDEX`, `BIOMASS_WP`, `NET_BIOMASS_WP`, `WATER_BALANCE_AETI_MINUS_PCP`). |
+| 9 | `compute_custom_formula` | Safely parse and evaluate AST-whitelisted user formulas over raw WaPOR v3 series or aligned per-pixel `mode="raster"` GeoTIFFs. |
+| 10 | `analyze_spatial_weakpoints` | Compute inward-buffered pixel uniformity (`CU`, `DU_lq`, `CV`), weak-zone clustering, and persistence polygons. |
+| 11 | `analyze_growth_stages` | Partition dekadal `AETI` and `T` into 4 seasonal crop phases (`establishment`, `development`, `peak`, `senescence`). |
+| 12 | `get_nearby_validation` | Look up nearest FAO WaPOR validation benchmark records with WGS84 geodesic distances. |
+| 13 | `list_references` | Return the official FAO reference manifest (`references/manifest.csv`). |
+| 14 | `search_references` | Search indexed FAO-56 and WaPOR methodology documentation and parameter tables. |
+
+See [docs/TOOL_SPEC.md](docs/TOOL_SPEC.md) and [docs/API_NOTES.md](docs/API_NOTES.md) for detailed schemas, caps, and API behavior.
+
+---
+
+## Installation
+
+### Option A: Conda / Miniforge (Recommended — includes GDAL binary wheels)
 
 ```bash
 git clone https://github.com/Migox3/wapor-v3-mcp.git
 cd wapor-v3-mcp
-
-# Create and activate the pinned conda-forge environment
 conda env create -f environment.yml
-conda activate wapor2
+conda activate wapor-mcp
 ```
 
-### Option 2: Docker
+### Option B: `pip` (Python >= 3.11)
+
+```bash
+git clone https://github.com/Migox3/wapor-v3-mcp.git
+cd wapor-v3-mcp
+pip install -r requirements.txt
+# Optional editable install exposing the `wapor-v3-mcp` console script:
+pip install --no-deps -e .
+```
+
+### Quick Smoke Check
+
+```bash
+python server.py --help
+```
+
+---
+
+## Connecting to AI Agents (MCP Setup)
+
+Replace `C:/path/to/wapor-v3-mcp` (or `/path/to/wapor-v3-mcp`) and the Python interpreter path with your `wapor-mcp` environment's `python` binary.
+
+### Claude Desktop (`claude_desktop_config.json`)
+
+- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
+- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "/path/to/conda/envs/wapor-mcp/bin/python",
+      "args": ["/path/to/wapor-v3-mcp/server.py"]
+    }
+  }
+}
+```
+
+### Cursor (`.cursor/mcp.json`) & Google Antigravity (`mcp_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "C:\\Users\\<you>\\.conda\\envs\\wapor-mcp\\python.exe",
+      "args": ["C:\\path\\to\\wapor-v3-mcp\\server.py"]
+    }
+  }
+}
+```
+
+### Gemini CLI (`~/.gemini/settings.json`)
+
+```json
+{
+  "mcpServers": {
+    "wapor-v3": {
+      "command": "/path/to/conda/envs/wapor-mcp/bin/python",
+      "args": ["/path/to/wapor-v3-mcp/server.py"]
+    }
+  }
+}
+```
+
+### VS Code (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "wapor-v3": {
+      "type": "stdio",
+      "command": "/path/to/conda/envs/wapor-mcp/bin/python",
+      "args": ["/path/to/wapor-v3-mcp/server.py"]
+    }
+  }
+}
+```
+
+### Remote / Network Streamable HTTP Transport
+
+Non-loopback hosts enforce Bearer authentication via `WAPOR_MCP_TOKEN` (`hmac.compare_digest`) and automatically disable local filesystem path loading (`allow_file_paths=False`):
+
+```bash
+export WAPOR_MCP_TOKEN="your-secret-token"
+python server.py --transport streamable-http --host 0.0.0.0 --port 8000
+```
+
+### Docker
 
 ```bash
 docker build -t wapor-v3-mcp .
 
-# Run the FastAPI backend on port 8000 (with token protection if binding to 0.0.0.0)
-docker run --rm -p 127.0.0.1:8000:8000 -e WAPOR_API_TOKEN="your-secret-token" \
-  wapor-v3-mcp python api.py --host 0.0.0.0 --port 8000
+# Run as stdio MCP server:
+docker run --rm -i wapor-v3-mcp
+
+# Or expose Streamable HTTP on port 8000 (non-root user `wapor`):
+docker run --rm -p 8000:8000 -e WAPOR_MCP_TOKEN="your-secret-token" \
+  wapor-v3-mcp --transport streamable-http --host 0.0.0.0 --port 8000
 ```
 
 ---
 
-## 🔌 Connecting the MCP Server to Any AI Agent
+## Custom Formulas (`compute_custom_formula`)
 
-The MCP server (`server.py`) exposes **13 tools**:
-- **Core Catalog & Retrieval Tools:** `list_variables`, `list_l3_regions`, `get_dataset_info`, `get_timeseries`, `get_area_summary`, `manage_cache`
-- **Recommendation & Derived Analytics Tools:** `recommend_wapor_setup`, `compute_derived_indicator`, `analyze_spatial_weakpoints`, `analyze_growth_stages`
-- **Reference & Validation Tools:** `get_nearby_validation`, `list_references`, `search_references`
+Users and AI agents can pass safe algebraic expressions over raw WaPOR v3 variables (`AETI`, `T`, `E`, `I`, `RET`, `PCP`, `NPP`, or explicit codes like `L3-AETI-D`) plus optional aliases (e.g. `{"a": "AETI", "b": "RET"}`).
 
-### 1. Claude Desktop / Cursor / Windsurf / Antigravity (`mcp_config.json`)
+- **No `eval` / `exec` / `compile`**: Parsed strictly via Python `ast` against an explicit node/function whitelist.
+- **Allowed Operators & Functions**: `+`, `-`, `*`, `/`, `**` (exponent in `[-10, 10]`), unary `-`, comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), and `abs`, `sqrt`, `log`, `exp`, `min`, `max`, `clip(x, lo, hi)`, `where(cond, a, b)`.
+- **Safety Limits**: Max `300` characters, max `60` AST nodes, division by zero / near-zero (`< 0.05` default floor, overridable via `mask_rules`) returns `null` + warning for affected timesteps rather than failing.
+- **Structured Advice Errors**: Unknown variables suggest the 3 closest live catalog names; mixed frequencies (`D`/`M`/`A`) and non-WaPOR terms return `{code, reason, suggestion}` guidance.
+- **Per-Pixel Spatial Output**: Supports both zonal time-series evaluation (`mode="timeseries"`) and multi-resolution aligned pixel evaluation (`mode="raster"`).
 
-#### Windows Example
-```json
-{
-  "mcpServers": {
-    "wapor-v3": {
-      "command": "C:\\Users\\<YOUR_USER>\\.conda\\envs\\wapor2\\python.exe",
-      "args": [
-        "D:\\WaPOR\\server.py"
-      ]
-    }
-  }
-}
-```
+### Note on the `0.2222` NPP-to-Biomass Factor
 
-#### macOS / Linux Example
-```json
-{
-  "mcpServers": {
-    "wapor-v3": {
-      "command": "/opt/conda/envs/wapor2/bin/python",
-      "args": [
-        "/path/to/wapor-v3-mcp/server.py"
-      ]
-    }
-  }
-}
-```
-
-### 2. Streamable HTTP MCP Transport
-```bash
-# Local loopback (127.0.0.1:8080)
-python server.py --transport streamable-http --host 127.0.0.1 --port 8080
-
-# Non-loopback host requires WAPOR_API_TOKEN or --api-token
-WAPOR_API_TOKEN="secret-token" python server.py --transport streamable-http --host 0.0.0.0 --port 8080
-```
+In `BIOMASS_WP` (`(0.2222 * NPP) / AETI`) and `NET_BIOMASS_WP` (`(0.2222 * NPP) / T`), WaPOR derives above-ground dry matter biomass productivity (`kgDM/m³`) from Net Primary Production (`NPP` in `gC/m²/day`) using FAO WaPOR's standard carbon-to-dry-matter conversion factor (fraction of carbon in dry biomass `0.45`, i.e., `1 gC/m² = 22.22 kgDM/ha`, combined with `1 mm = 10 m³/ha` and WaPOR biomass-efficiency scaling reflected in `DERIVED_INDICATOR_SPECS`). All derived biomass outputs explicitly carry `is_derived: true`, `source_variables`, and the `0.2222` formula.
 
 ---
 
-## ⚡ Running the FastAPI Backend (`api.py`)
+## Verification Scope & Accuracy Disclosure
 
-```bash
-# Start on 127.0.0.1:8000 (default)
-python api.py --host 127.0.0.1 --port 8000
-```
-
-Key REST & Async Job endpoints:
-- `GET /health` — Server status & cache configuration
-- `GET /variables` & `GET /l3-regions` — Catalog discovery
-- `GET /derived-indicators` — Plain-language definitions, formulas, units, benchmarks, limits, and tooltips for all 7 derived relations
-- `POST /upload-vector` — Validated upload of `.geojson`, `.zip` (Shapefile), or `.gpkg` polygons (rejects server-side file paths)
-- `POST /recommend` — Live WaPOR v2/v3 version & resolution recommendation for any GeoJSON polygon or bbox
-- `POST /timeseries` & `POST /area-summary` — Synchronous time-series & area summary
-- `POST /analyze/derived`, `POST /analyze/weakpoints`, `POST /analyze/growth-stages` — Synchronous agro-hydrological analyses
-- `POST /magic-select` — 8-connected pixel-similarity flood-fill polygon extraction around a clicked `(lon, lat)` point
-- `POST /jobs` — Submit background analysis jobs (`timeseries`, `area_summary`, `recommend`, `derived_indicator`, `weakpoints`, `growth_stages`, `magic_select`)
-- `GET /jobs/{job_id}` — Poll job status and step-by-step progress log
-- `GET /jobs/{job_id}/events` — Real-time Server-Sent Events (SSE) stream of job step logs
-- `GET /jobs/{job_id}/result?format=json|csv|geotiff` — Download completed job results as JSON, CSV, or clipped GeoTIFF (`.tif` / `.zip` bundle with `.qgs` QGIS project)
+- **Offline Test Suite**: Run `pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_core_and_growth_stages.py tests/test_formula_mcp.py -m "not live" -v`.
+- **Live Numerical Verification Scope**: Numerically cross-checked against live FAO WaPOR v3 outputs on **3 of the 57 catalog variables** (`L3-AETI-D`, `L3-T-D`, `L3-NPP-D` across 3 study polygons, `342/342` rows). The remaining **54 variable codes** are catalog-verified against live FAO GISMGR 2.0 metadata.
 
 ---
 
-## 🧪 Running the Test Suite & Raw Accuracy Verification
+## Attribution & License
 
-```bash
-# Run offline unit, synthetic, MCP, and FastAPI tests
-pytest tests/ -v
-
-# Run full 3-study-area raw WaPOR v3 accuracy verification
-# (Compares live MCP outputs directly against live FAO WaPOR API and raw L3-AETI-D, L3-T-D, L3-NPP-D
-# series across Pivot 1 (Arc), Pivot 2 (Circle), and Combined Scheme (58.03 ha) — 342/342 raw rows)
-python tests/evaluate_accuracy.py
-```
-
-### Verification Scope
-- **Numerically verified against live FAO WaPOR API (`wapordl` local & cloud) and raw reference series (`3/57` codes):** `L3-AETI-D`, `L3-T-D`, and `L3-NPP-D` across `Pivot 1 (Arc)`, `Pivot 2 (Circle)`, and `Combined Scheme (58.03 ha)` (`19` dekads, `2024-11-21` to `2025-05-31`).
-- **Catalog-verified without external ground/CSV reference (`54/57` codes):** The remaining 54 raw WaPOR v3 codes (`13` `L3-*`, `16` `L2-*`, `25` `L1-*`) are verified against the live FAO GISMGR 2.0 catalog for code validity, native units, and scale factors; no external reference time series exists for those 54 codes in `tests/`.
-
+- **Data Source**: FAO WaPOR v3 portal (`https://data.apps.fao.org/wapor/`) — **CC BY-NC-SA 3.0 IGO**.
+- **Software License**: [MIT License](LICENSE).
