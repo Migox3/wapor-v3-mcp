@@ -4,6 +4,7 @@ channels:
 dependencies:
   - python=3.11
   - gdal
+  - libgdal-netcdf
   - rasterio==1.4.4
   - geopandas==1.2.0
   - shapely==2.2.0

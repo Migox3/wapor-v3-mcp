@@ -28,9 +28,12 @@ logger = logging.getLogger("wapor_mcp.client")
 def _configure_conda_gdal_env() -> None:
     """Ensure GDAL plugins (e.g. netCDF) and PROJ data are discoverable without ``conda activate``."""
     prefix = Path(sys.prefix)
-    lib_dir = prefix / "Library"
-    if os.name == "nt" and lib_dir.is_dir():
-        bin_dir = lib_dir / "bin"
+    lib_root = prefix / "Library" if os.name == "nt" else prefix
+    if not lib_root.is_dir():
+        return
+
+    if os.name == "nt":
+        bin_dir = lib_root / "bin"
         if bin_dir.is_dir():
             try:
                 os.add_dll_directory(str(bin_dir))
@@ -40,28 +43,28 @@ def _configure_conda_gdal_env() -> None:
             if str(bin_dir).lower() not in current_path.lower():
                 os.environ["PATH"] = f"{bin_dir}{os.pathsep}{current_path}"
 
-        gdal_plugins = lib_dir / "lib" / "gdalplugins"
-        if gdal_plugins.is_dir():
-            os.environ.setdefault("GDAL_DRIVER_PATH", str(gdal_plugins))
+    gdal_plugins = lib_root / "lib" / "gdalplugins"
+    if gdal_plugins.is_dir():
+        os.environ.setdefault("GDAL_DRIVER_PATH", str(gdal_plugins))
 
-        gdal_data = lib_dir / "share" / "gdal"
-        if gdal_data.is_dir():
-            os.environ.setdefault("GDAL_DATA", str(gdal_data))
+    gdal_data = lib_root / "share" / "gdal"
+    if gdal_data.is_dir():
+        os.environ.setdefault("GDAL_DATA", str(gdal_data))
 
-        proj_data = lib_dir / "share" / "proj"
-        if proj_data.is_dir():
-            os.environ.setdefault("PROJ_DATA", str(proj_data))
-            os.environ.setdefault("PROJ_LIB", str(proj_data))
+    proj_data = lib_root / "share" / "proj"
+    if proj_data.is_dir():
+        os.environ.setdefault("PROJ_DATA", str(proj_data))
+        os.environ.setdefault("PROJ_LIB", str(proj_data))
 
-        # If rasterio/osgeo was already imported before wapor_client, re-register GDAL plugins.
-        if gdal_plugins.is_dir():
-            try:
-                from osgeo import gdal as _gdal
+    # If rasterio/osgeo was already imported before wapor_client, re-register GDAL plugins.
+    if gdal_plugins.is_dir():
+        try:
+            from osgeo import gdal as _gdal
 
-                _gdal.SetConfigOption("GDAL_DRIVER_PATH", str(gdal_plugins))
-                _gdal.AllRegister()
-            except (ImportError, OSError, RuntimeError) as exc:
-                logger.debug("Could not re-register GDAL plugins from %s: %s", gdal_plugins, exc)
+            _gdal.SetConfigOption("GDAL_DRIVER_PATH", str(gdal_plugins))
+            _gdal.AllRegister()
+        except (ImportError, OSError, RuntimeError) as exc:
+            logger.debug("Could not re-register GDAL plugins from %s: %s", gdal_plugins, exc)
 
 
 _configure_conda_gdal_env()
